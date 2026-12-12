@@ -94,10 +94,9 @@ CLAIMS: tuple[Claim, ...] = (
     Claim(
         name="measured-input-channels",
         why=(
-            "Every figure quoted across #2, #3, #4 and #13 was measured on five "
-            "live GPU sensors. A cofire or Hamming number is unreadable without "
-            "knowing it was five channels and not sixteen. The unqualified "
-            "16-channel specification row is the claim the correction removed."
+            "The exp-025 cofire and Hamming measurements use five live GPU "
+            "sensors. The historical bank in issue #2 used a separate dataset. "
+            "The sixteen physical axons describe model width."
         ),
         required=(
             "mem_util_pct",
@@ -106,7 +105,13 @@ CLAIMS: tuple[Claim, ...] = (
             "sm_clock_mhz",
             "mem_clock_mhz",
         ),
-        forbidden=(STALE_INPUT_CHANNELS_ROW,),
+        forbidden=(
+            STALE_INPUT_CHANNELS_ROW,
+            "Every figure quoted across [#2](https://github.com/rmems/Spikenaut-SNN/issues/2), "
+            "[#3](https://github.com/rmems/Spikenaut-SNN/issues/3), "
+            "[#4](https://github.com/rmems/Spikenaut-SNN/issues/4) and "
+            "[#13](https://github.com/rmems/Spikenaut-SNN/issues/13) was measured on these five GPU sensors",
+        ),
     ),
     Claim(
         name="neuromod-is-a-declared-dependency",
@@ -616,6 +621,10 @@ def self_test() -> bool:
     good = read_text(README)
     if check(good):
         print("self-test: the repository README does not satisfy its own manifest", file=sys.stderr)
+        return False
+
+    if check(good + "\nThe exp-025 cofire rate was measured on these five GPU sensors."):
+        print("self-test: rejected accurate exp-025 attribution", file=sys.stderr)
         return False
 
     checked = 0
