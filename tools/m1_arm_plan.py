@@ -59,16 +59,19 @@ def _lock_packages(payload: bytes) -> list[dict]:
     return packages
 
 
+def _pin_field(package: dict, field: str, pattern: re.Pattern[str]) -> str:
+    value = package.get(field)
+    if not isinstance(value, str) or not pattern.fullmatch(value):
+        raise ParseError(f"Cargo.lock has an invalid {package['name']} {field}")
+    return value
+
+
 def _registry_pin(packages: list[dict], name: str) -> tuple[str, str]:
     found = [item for item in packages if item["name"] == name]
     if len(found) != 1 or found[0].get("source") != CRATES_IO:
         raise ParseError(f"Cargo.lock must pin exactly one crates.io {name} version")
-    version, checksum = found[0].get("version"), found[0].get("checksum")
-    if not isinstance(version, str) or not CRATE_VERSION.fullmatch(version):
-        raise ParseError(f"Cargo.lock has an invalid {name} version")
-    if not isinstance(checksum, str) or not CRATE_CHECKSUM.fullmatch(checksum):
-        raise ParseError(f"Cargo.lock has an invalid {name} checksum")
-    return version, checksum
+    package = found[0]
+    return _pin_field(package, "version", CRATE_VERSION), _pin_field(package, "checksum", CRATE_CHECKSUM)
 
 
 def _dependency_pins(payload: bytes) -> dict:
