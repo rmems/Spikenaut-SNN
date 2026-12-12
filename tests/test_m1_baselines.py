@@ -1,7 +1,7 @@
 import unittest
 from dataclasses import replace
 
-from tools.m1_baselines import RIDGE, evaluate, fit
+from tools.m1_baselines import RIDGE, design, evaluate, fit
 from tools.m1_features import paired_rows
 from tools.m1_cohort import FIXTURE_JSONL, FIXTURE_SPLIT, preflight
 from tools.q88_core import ParseError
@@ -37,6 +37,13 @@ class BaselineTest(unittest.TestCase):
                 self.cohort.samples[i] = replace(sample, missing=("gpu_temp_c",))
         with self.assertRaisesRegex(ParseError, "no paired rows"):
             evaluate(self.cohort)
+
+    def test_scaling_refuses_overflow_and_preserves_finite_extrapolation(self):
+        with self.assertRaisesRegex(ParseError, "nonfinite M1 scaled feature"):
+            design([1.0], [(0.0, 5e-324)])
+        with self.assertRaisesRegex(ParseError, "nonfinite M1 training range"):
+            design([0.0], [(-1e308, 1e308)])
+        self.assertEqual(design([2.0], [(0.0, 1.0)]), [2.0, 1.0])
 
     def test_two_point_ridge_has_known_intercept_and_slope(self):
         row = next(paired_rows(self.cohort))

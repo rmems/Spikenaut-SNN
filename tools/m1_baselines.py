@@ -28,8 +28,16 @@ def features(row, arm):
 
 
 def design(values, bounds):
-    return [((v - lo) / (hi - lo) if hi > lo else 0.0)
-            for v, (lo, hi) in zip(values, bounds, strict=True)] + [1.0]
+    scaled = []
+    for value, (lo, hi) in zip(values, bounds, strict=True):
+        span = hi - lo
+        if not math.isfinite(span):
+            raise ParseError("nonfinite M1 training range")
+        feature = (value - lo) / span if span > 0.0 else 0.0
+        if not math.isfinite(feature):
+            raise ParseError("nonfinite M1 scaled feature")
+        scaled.append(feature)
+    return [*scaled, 1.0]
 
 
 def training_bounds(rows, arm):
