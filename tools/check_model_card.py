@@ -107,7 +107,10 @@ CLAIMS: tuple[Claim, ...] = (
         ),
         forbidden=(
             STALE_INPUT_CHANNELS_ROW,
-            "was measured on these five GPU sensors",
+            "Every figure quoted across [#2](https://github.com/rmems/Spikenaut-SNN/issues/2), "
+            "[#3](https://github.com/rmems/Spikenaut-SNN/issues/3), "
+            "[#4](https://github.com/rmems/Spikenaut-SNN/issues/4) and "
+            "[#13](https://github.com/rmems/Spikenaut-SNN/issues/13) was measured on these five GPU sensors",
         ),
     ),
     Claim(
@@ -618,6 +621,10 @@ def self_test() -> bool:
     good = read_text(README)
     if check(good):
         print("self-test: the repository README does not satisfy its own manifest", file=sys.stderr)
+        return False
+
+    if check(good + "\nThe exp-025 cofire rate was measured on these five GPU sensors."):
+        print("self-test: rejected accurate exp-025 attribution", file=sys.stderr)
         return False
 
     checked = 0
