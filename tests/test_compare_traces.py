@@ -136,6 +136,29 @@ class TraceComparisonTests(unittest.TestCase):
             samples[2] = False
             self.assertEqual(traces.compare(profile, trace)["status"], "unsupported")
 
+    def test_browser_packet_compares_binary32_words_and_exact_sequence(self):
+        for profile in ("v7", "v8"):
+            with self.subTest(profile=profile):
+                trace = traces.reference(profile)
+                packet = trace["operations"][2]
+                self.assertEqual(packet["samples"][0], 0.5199999809265137)
+                packet["samples"][0] = 0.52  # Also 0x3f051eb8 in Float32Array.
+                self.assertEqual(traces.compare(profile, trace)["status"], "match")
+                packet["samples"][0] = 0.5200000405311584  # 0x3f051eb9.
+                self.assertEqual(traces.compare(profile, trace)["status"], "unsupported")
+                packet["samples"][0] = 0.52
+                packet["sequence"] = "22"
+                self.assertEqual(traces.compare(profile, trace)["status"], "unsupported")
+
+    def test_browser_packet_rejects_invalid_or_different_words(self):
+        trace = traces.reference("v7")
+        packet = trace["operations"][0]
+        for invalid in ([0.5, 0.5], [0.5, 0.5, "0"], [0.5, 0.5, 1e100],
+                        [0.5, 0.5, 10**400], [0.5, 0.5, -0.0]):
+            with self.subTest(samples=invalid):
+                packet["samples"] = invalid
+                self.assertEqual(traces.compare("v7", trace)["status"], "unsupported")
+
     def test_failed_step_keeps_its_slot_and_cannot_hide_an_earlier_difference(self):
         trace = traces.reference("v8")
         final = trace["operations"][-1]

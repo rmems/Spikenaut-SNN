@@ -6,6 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import struct
 import sys
 
 from .model_bank_errors import BankParseError
@@ -149,18 +150,26 @@ def portfolio_rows(trace, width):
         yield completed_step(state.get("completed_step")), spikes, bits
 
 
+def same_pointer_packet(left, right):
+    """Match the three Float32Array words consumed by the portfolio adapter."""
+    if left.keys() != right.keys() or left["sequence"] != right["sequence"]:
+        return False
+    samples = right["samples"]
+    if not isinstance(samples, list) or len(samples) != 3:
+        return False
+    if any(isinstance(v, bool) or not isinstance(v, (float, int)) for v in samples):
+        return False
+    try:
+        return struct.pack(">3f", *left["samples"]) == struct.pack(">3f", *samples)
+    except (OverflowError, struct.error):
+        return False
+
+
 def same_operation(left, right):
     if not isinstance(right, dict) or left["op"] != right.get("op"):
         return False
     if left["op"] == "input":
-        # JSON.stringify emits 0 for 0.0. Compare numeric samples against
-        # the pinned packet while keeping booleans distinct from integers.
-        samples = right.get("samples")
-        return (
-            isinstance(samples, list)
-            and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in samples)
-            and left == right
-        )
+        return same_pointer_packet(left, right)
     state = right.get("expected")
     if state is None:
         return True

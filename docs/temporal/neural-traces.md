@@ -100,6 +100,10 @@ JSONL log alone cannot establish fabric alignment.
 
 Use `--reference v7` or `--reference v8` for adapter JSON in the upstream
 operation format. Preserve config, seed, input operations and last sequence.
+Compare each x, y and pressure sample by its binary32 bits at the
+[Float32Array boundary](https://github.com/rmems/raulcardenasmontoya.me/blob/df6de4155722b833ee779b3d32a799e0e7238e22/scripts/replay-trace-fixture.mjs).
+For example, `0.52` and `0.5199999809265137` both produce `3f051eb8`.
+The adjacent word `3f051eb9` changes the input and makes the run incompatible.
 Place observed per-step state in the fixture's `expected` slot. Keep a step
 operation even on timeout. A missing response, non-`ok` status or absent
 sequence leaves that step unobserved. A conflicting sequence makes the
