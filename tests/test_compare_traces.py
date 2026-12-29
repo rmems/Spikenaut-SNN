@@ -110,10 +110,15 @@ class TraceComparisonTests(unittest.TestCase):
 
     def test_absent_portfolio_state_preserves_step_and_earlier_mismatch(self):
         trace = traces.reference("v7")
-        del trace["operations"][-1]["expected"]
+        # Omit completed step 2, leaving 16 subsequent samples to align.
+        del trace["operations"][3]["expected"]
         partial = traces.compare("v7", trace)
         self.assertEqual(partial["status"], "unobserved")
-        self.assertEqual(partial["unobserved"], [{"step": 17, "field": "sample"}])
+        self.assertEqual(partial["unobserved"], [{"step": 1, "field": "sample"}])
+        self.assertEqual(partial["aligned_samples"], 17)
+        later = trace["operations"][5]["expected"]
+        later["spikes"].pop()
+        self.assertEqual(traces.compare("v7", trace)["first_divergence"]["tick"], 3)
         state = trace["operations"][1]["expected"]
         state["spikes"].pop()
         report = traces.compare("v7", trace)

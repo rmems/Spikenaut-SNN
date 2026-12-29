@@ -112,9 +112,9 @@ spikes and potentials only. Cross-profile comparisons return `unsupported`.
 Exit 0 requires complete exact agreement. Exit 1 reports an aligned state
 mismatch, with the first differing sample, field and values. Bitmap comparison
 precedes potential comparison, which uses ascending neuron order. Exit 2
-covers incompatible profiles, invalid inputs and incomplete or unaligned
-traces with no earlier aligned mismatch. An aligned mismatch takes priority
-over missing fields. Missing samples and fields are named separately and never
-count as silence. A clock mismatch stops scoring, preserving earlier
-divergences. The two SHA-256 values identify the reference and supplied bytes.
+covers incompatible profiles and invalid input. Missing observations leave
+their original slots empty and scoring continues. An incomplete trace returns
+2 only when all observed states agree. A wrong tick stops scoring immediately
+and returns 2 unless an earlier aligned difference already established exit 1.
+The two SHA-256 values identify the reference and supplied bytes.
 A file compared with itself exercises the parser only.
