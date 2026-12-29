@@ -45,9 +45,15 @@ def pinned(path):
     return data.decode("utf-8")
 
 
-def portfolio_integer(token):
-    # JSON.parse preserves the sign of -0 when building a Float32Array.
-    return -0.0 if token == "-0" else int(token)
+class _NegativeZero(int):
+    """JSON -0 indexes neuron zero, but packs as a signed Float32Array sample."""
+
+    def __float__(self):
+        return -0.0
+
+
+def portfolio_integer(literal):
+    return _NegativeZero() if literal == "-0" else int(literal)
 
 
 def decode_trace(text, source, profile):

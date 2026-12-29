@@ -104,7 +104,9 @@ Compare each x, y and pressure sample by its binary32 bits at the
 [Float32Array boundary](https://github.com/rmems/raulcardenasmontoya.me/blob/df6de4155722b833ee779b3d32a799e0e7238e22/scripts/replay-trace-fixture.mjs).
 For example, `0.52` and `0.5199999809265137` both produce `3f051eb8`.
 The adjacent word `3f051eb9` changes the input and makes the run incompatible.
-JSON `-0` and `-0.0` both encode as `80000000`, distinct from `00000000`.
+In pointer samples, JSON `-0` and `-0.0` both encode as `80000000`, distinct
+from `00000000`. In spike lists, integer `-0` selects neuron zero. Floating
+point indices such as `-0.0` are invalid.
 Place observed per-step state in the fixture's `expected` slot. Keep a step
 operation even on timeout. A step is unobserved if its response is missing,
 its status differs from `ok`, or its sequence is absent or null. A conflicting

@@ -150,6 +150,27 @@ class TraceComparisonTests(unittest.TestCase):
                     self.assertEqual(result, code)
                     self.assertEqual(json.loads(output.getvalue())["status"], status)
 
+    def test_cli_distinguishes_integer_and_float_zero_spike_indices(self):
+        for profile, step in (("v7", 2), ("v8", 4)):
+            trace = traces.reference(profile)
+            states = [op["expected"] for op in trace["operations"] if op["op"] == "step"]
+            spikes = states[step - 1]["spikes"]
+            self.assertEqual(spikes[0], 0)
+            spikes[0] = "index"
+            template = json.dumps(trace).encode()
+            for token in (b"0", b"-0", b"-0.0"):
+                with self.subTest(profile=profile, token=token):
+                    stream = io.BytesIO(template.replace(b'"index"', token, 1))
+                    output, errors = io.StringIO(), io.StringIO()
+                    with redirect_stdout(output), redirect_stderr(errors):
+                        result = traces.main(["--reference", profile], stream=stream)
+                    if token == b"-0.0":
+                        self.assertEqual(result, 2)
+                        self.assertIn("invalid portfolio spike indices", errors.getvalue())
+                    else:
+                        self.assertEqual(result, 0, errors.getvalue())
+                        self.assertEqual(json.loads(output.getvalue())["status"], "match")
+
     def test_null_sequence_leaves_final_sample_unobserved(self):
         for profile in ("v7", "v8"):
             for status in ("timeout", "ok"):
