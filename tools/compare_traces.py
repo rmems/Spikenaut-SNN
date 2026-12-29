@@ -45,9 +45,19 @@ def pinned(path):
     return data.decode("utf-8")
 
 
+def portfolio_integer(token):
+    # JSON.parse preserves the sign of -0 when building a Float32Array.
+    return -0.0 if token == "-0" else int(token)
+
+
+def decode_trace(text, source, profile):
+    parse_int = int if profile == "supervisor" else portfolio_integer
+    return _parse_json(text, source=source, parse_int=parse_int)
+
+
 def reference(profile):
     path = FIXTURES / REFERENCES[profile]
-    trace = _parse_json(pinned(path), source=path)
+    trace = decode_trace(pinned(path), path, profile)
     if profile == "supervisor":
         for name in ("parameters_weights.mem", "parameters.mem", "parameters_decay.mem"):
             pinned(BANK / name)
@@ -140,7 +150,7 @@ def portfolio_rows(trace, width):
         if op["op"] != "step":
             continue
         state = op.get("expected")
-        if state is None or state.get("status") != "ok" or "last_sequence" not in state:
+        if state is None or state.get("status") != "ok" or state.get("last_sequence") is None:
             yield None, None, None
             continue
         bits = state.get("potential_bits")
@@ -175,7 +185,8 @@ def same_operation(left, right):
         return True
     if not isinstance(state, dict):
         raise ValueError("expected a portfolio step state")
-    return "last_sequence" not in state or state["last_sequence"] == left["expected"]["last_sequence"]
+    sequence = state.get("last_sequence")
+    return sequence is None or sequence == left["expected"]["last_sequence"]
 
 
 def same_operations(expected, observed):
@@ -266,7 +277,7 @@ def main(argv=None, *, stream=None):
     args = parser.parse_args(argv)
     try:
         data = (sys.stdin.buffer if stream is None else stream).read()
-        trace = _parse_json(data.decode("utf-8"), source=Path("<stdin>"))
+        trace = decode_trace(data.decode("utf-8"), Path("<stdin>"), args.reference)
         report = compare(args.reference, trace)
     except (ValueError, OSError, BankParseError) as exc:
         print(f"invalid trace: {exc}", file=sys.stderr)

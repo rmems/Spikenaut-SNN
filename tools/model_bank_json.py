@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -134,7 +134,9 @@ def _refuse_excessive_json_nesting(text: str, *, source: Path) -> None:
         )
 
 
-def _parse_json(text: str, *, source: Path) -> Any:
+def _parse_json(
+    text: str, *, source: Path, parse_int: Callable[[str], int | float] = int
+) -> Any:
     _refuse_excessive_json_nesting(text, source=source)
     try:
         return json.loads(
@@ -142,6 +144,7 @@ def _parse_json(text: str, *, source: Path) -> Any:
             object_pairs_hook=_reject_duplicate_object_keys,
             parse_constant=_reject_nonstandard_json_constant,
             parse_float=_parse_finite_json_float,
+            parse_int=parse_int,
         )
     except json.JSONDecodeError as exc:
         raise BankParseError(

@@ -136,6 +136,36 @@ class TraceComparisonTests(unittest.TestCase):
             samples[2] = False
             self.assertEqual(traces.compare(profile, trace)["status"], "unsupported")
 
+    def test_cli_preserves_bare_negative_zero_in_pointer_samples(self):
+        for profile in ("v7", "v8"):
+            packet = traces.reference(profile)
+            packet["operations"][0]["samples"][2] = "pressure"
+            template = json.dumps(packet).encode()
+            for token, code, status in ((b"0", 0, "match"), (b"-0", 2, "unsupported")):
+                with self.subTest(profile=profile, token=token):
+                    stream = io.BytesIO(template.replace(b'"pressure"', token, 1))
+                    output = io.StringIO()
+                    with redirect_stdout(output):
+                        result = traces.main(["--reference", profile], stream=stream)
+                    self.assertEqual(result, code)
+                    self.assertEqual(json.loads(output.getvalue())["status"], status)
+
+    def test_null_sequence_leaves_final_sample_unobserved(self):
+        for profile in ("v7", "v8"):
+            for status in ("timeout", "ok"):
+                with self.subTest(profile=profile, status=status):
+                    trace = traces.reference(profile)
+                    final = trace["operations"][-1]["expected"]
+                    final.update(status=status, last_sequence=None)
+                    self.assertEqual(traces.compare(profile, trace)["status"], "unobserved")
+                    trace["operations"][1]["expected"]["spikes"].pop()
+                    report = traces.compare(profile, trace)
+                    self.assertEqual(report["status"], "mismatch")
+                    self.assertEqual(report["first_divergence"]["tick"], 1)
+                    self.assertEqual(report["unobserved"], [{"step": 17, "field": "sample"}])
+                    final["last_sequence"] = "wrong"
+                    self.assertEqual(traces.compare(profile, trace)["status"], "unsupported")
+
     def test_browser_packet_compares_binary32_words_and_exact_sequence(self):
         for profile in ("v7", "v8"):
             with self.subTest(profile=profile):
