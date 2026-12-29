@@ -18,7 +18,7 @@ rustc --edition 2024 -D warnings --test tools/supervisor_trace.rs -o target/trac
 target/trace_tests
 rustc --edition 2024 -D warnings tools/supervisor_trace.rs -o target/supervisor_trace
 target/supervisor_trace > target/observed.json
-python3 -m tools.compare_traces target/observed.json
+python3 -m tools.compare_traces < target/observed.json
 python3 -m unittest tests.test_compare_traces -v
 ```
 
@@ -90,7 +90,7 @@ unobserved.
 
 ## Reading a candidate
 
-Supply one JSON object. For the default profile use
+Supply one JSON object on standard input. For the default profile use
 `fixture="supervisor_parity_v1"`, `ticks_per_frame=7` and ordered `steps`.
 Each step has a zero-based `step`, a final `consumed_tick`, unsigned
 `spike_word` and 16 signed integers in `potentials` (or `potentials_raw`).
@@ -109,8 +109,9 @@ spikes and potentials only. Cross-profile comparisons return `unsupported`.
 Exit 0 requires complete exact agreement. Exit 1 reports an aligned state
 mismatch, with the first differing sample, field and values. Bitmap comparison
 precedes potential comparison, which uses ascending neuron order. Exit 2
-covers missing observations, incompatible profiles, clock misalignment or
-invalid input. Missing samples and fields are named separately and never
+covers incompatible profiles, invalid inputs and incomplete or unaligned
+traces with no earlier aligned mismatch. An aligned mismatch takes priority
+over missing fields. Missing samples and fields are named separately and never
 count as silence. A clock mismatch stops scoring, preserving earlier
 divergences. The two SHA-256 values identify the reference and supplied bytes.
 A file compared with itself exercises the parser only.

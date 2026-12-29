@@ -36,6 +36,10 @@ fn main() {
     let weights = words::<256>(WEIGHTS);
     let thresholds = words::<WIDTH>(THRESHOLDS);
     let leaks = words::<WIDTH>(LEAKS);
+    assert!(
+        leaks.iter().all(|&leak| leak > 0),
+        "expected positive leak words"
+    );
     let mut potentials = [0; WIDTH];
     let mut spikes = 0_u16;
     let mut tick = 0;

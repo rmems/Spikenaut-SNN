@@ -36,6 +36,8 @@ def same_json(left, right):
 
 
 def pinned(path):
+    if path.name not in PINS:
+        raise ValueError(f"no digest pin for {path.name}")
     data = path.read_bytes()
     if hashlib.sha256(data).hexdigest() != PINS[path.name]:
         raise ValueError(f"SHA-256 mismatch for {path.name}")
@@ -85,6 +87,23 @@ def same_stimuli(golden, steps):
     return True
 
 
+def supervisor_state(row):
+    tick = row.get("consumed_tick")
+    if tick is not None and not integer(tick, 1, 2**63 - 1):
+        raise ValueError("invalid consumed_tick")
+    spikes = row.get("spike_word")
+    if spikes is not None and not integer(spikes, 0, 65535):
+        raise ValueError("invalid spike_word")
+    if "potentials_raw" in row and "potentials" in row:
+        raise ValueError("ambiguous potential arrays")
+    potentials = row.get("potentials_raw", row.get("potentials"))
+    if potentials is not None and not valid_potentials(
+        potentials, 16, lambda v: integer(v, -32768, 32767)
+    ):
+        raise ValueError("expected 16 signed Q8.8 words")
+    return tick, spikes, potentials
+
+
 def supervisor_rows(trace):
     steps = trace.get("steps")
     if not isinstance(steps, list):
@@ -94,20 +113,25 @@ def supervisor_rows(trace):
         if not isinstance(row, dict) or not integer(row.get("step"), previous + 1, 15):
             raise ValueError("expected increasing unique steps in 0..15")
         previous = row["step"]
-        tick = row.get("consumed_tick")
-        if tick is not None and not integer(tick, 1, 2**63 - 1):
-            raise ValueError("invalid consumed_tick")
-        spikes = row.get("spike_word")
-        if spikes is not None and not integer(spikes, 0, 65535):
-            raise ValueError("invalid spike_word")
-        if "potentials_raw" in row and "potentials" in row:
-            raise ValueError("ambiguous potential arrays")
-        potentials = row.get("potentials_raw", row.get("potentials"))
-        if potentials is not None and not valid_potentials(
-            potentials, 16, lambda v: integer(v, -32768, 32767)
-        ):
-            raise ValueError("expected 16 signed Q8.8 words")
-        yield previous, (tick, spikes, potentials)
+        yield previous, supervisor_state(row)
+
+
+def spike_bitmap(indices, width):
+    if indices is None:
+        return None
+    if not isinstance(indices, list) or not all(integer(i, 0, width - 1) for i in indices):
+        raise ValueError("invalid portfolio spike indices")
+    if len(set(indices)) != len(indices):
+        raise ValueError("duplicate portfolio spike index")
+    return sum(1 << i for i in indices)
+
+
+def completed_step(tick):
+    if tick is None:
+        return None
+    if not isinstance(tick, str) or not re.fullmatch(r"[1-9]\d*", tick, re.ASCII):
+        raise ValueError("invalid completed_step")
+    return int(tick)
 
 
 def portfolio_rows(trace, width):
@@ -115,41 +139,45 @@ def portfolio_rows(trace, width):
         if op["op"] != "step":
             continue
         state = op.get("expected")
+        if state is None:
+            yield None, None, None
+            continue
         if not isinstance(state, dict):
             raise ValueError("expected a portfolio step state")
         bits = state.get("potential_bits")
         if bits is not None and not valid_potentials(bits, width, binary32):
             raise ValueError(f"expected {width} finite binary32 bit patterns")
-        indices = state.get("spikes")
-        spikes = None
-        if indices is not None:
-            if not isinstance(indices, list) or not all(integer(i, 0, width - 1) for i in indices):
-                raise ValueError("invalid portfolio spike indices")
-            if len(set(indices)) != len(indices):
-                raise ValueError("duplicate portfolio spike index")
-            spikes = sum(1 << i for i in indices)
-        tick = state.get("completed_step")
-        if tick is not None and (not isinstance(tick, str) or not re.fullmatch("[1-9][0-9]*", tick)):
-            raise ValueError("invalid completed_step")
-        yield int(tick) if tick is not None else None, spikes, bits
+        spikes = spike_bitmap(state.get("spikes"), width)
+        yield completed_step(state.get("completed_step")), spikes, bits
+
+
+def same_operation(left, right):
+    if not isinstance(right, dict) or left["op"] != right.get("op"):
+        return False
+    if left["op"] == "input":
+        # JSON.stringify emits 0 for 0.0. Compare numeric samples against
+        # the pinned packet while keeping booleans distinct from integers.
+        samples = right.get("samples")
+        return (
+            isinstance(samples, list)
+            and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in samples)
+            and left == right
+        )
+    state = right.get("expected")
+    if state is None:
+        return True
+    return (
+        isinstance(state, dict)
+        and state.get("status") == "ok"
+        and state.get("last_sequence") == left["expected"]["last_sequence"]
+    )
 
 
 def same_operations(expected, observed):
     """The input sequence, including steps without new packets, defines the run."""
     if not isinstance(observed, list) or len(expected) != len(observed):
         return False
-    for left, right in zip(expected, observed, strict=True):
-        if not isinstance(right, dict) or left["op"] != right.get("op"):
-            return False
-        if left["op"] == "input" and not same_json(left, right):
-            return False
-        if left["op"] == "step":
-            state = right.get("expected")
-            if not isinstance(state, dict) or state.get("status") != "ok":
-                return False
-            if state.get("last_sequence") != left["expected"]["last_sequence"]:
-                return False
-    return True
+    return all(same_operation(left, right) for left, right in zip(expected, observed, strict=True))
 
 
 def first_difference(word, actual_word, potentials, values):
@@ -161,6 +189,13 @@ def first_difference(word, actual_word, potentials, values):
                 return {"field": "potentials", "neuron": index,
                         "expected": left, "observed": right}
     return None
+
+
+def unobserved_fields(step, word, potentials):
+    if word is None:
+        yield {"step": step, "field": "spike_word"}
+    if potentials is None:
+        yield {"step": step, "field": "potentials"}
 
 
 def compare_rows(expected, observed):
@@ -183,14 +218,10 @@ def compare_rows(expected, observed):
                 "unobserved": missing,
             }
         aligned += 1
-        if actual_word is None:
-            missing.append({"step": step, "field": "spike_word"})
-        if values is None:
-            missing.append({"step": step, "field": "potentials"})
-        if first is None:
-            difference = first_difference(word, actual_word, potentials, values)
-            if difference:
-                first = {"step": step, "tick": tick, **difference}
+        missing.extend(unobserved_fields(step, actual_word, values))
+        difference = first_difference(word, actual_word, potentials, values)
+        if first is None and difference:
+            first = {"step": step, "tick": tick, **difference}
     status = "unobserved" if missing else "match"
     if first:
         status = "mismatch"
@@ -224,14 +255,13 @@ def compare(profile, candidate):
     return compare_rows(expected, observed)
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("observation", type=Path)
+def main(argv=None, *, stream=None):
+    parser = argparse.ArgumentParser(description="Read one JSON trace from standard input.")
     parser.add_argument("--reference", choices=REFERENCES, default="supervisor")
     args = parser.parse_args(argv)
     try:
-        data = args.observation.read_bytes()
-        trace = _parse_json(data.decode("utf-8"), source=args.observation)
+        data = (sys.stdin.buffer if stream is None else stream).read()
+        trace = _parse_json(data.decode("utf-8"), source=Path("<stdin>"))
         report = compare(args.reference, trace)
     except (ValueError, OSError, BankParseError) as exc:
         print(f"invalid trace: {exc}", file=sys.stderr)

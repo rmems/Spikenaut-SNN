@@ -34,9 +34,12 @@ class TraceComparisonTests(unittest.TestCase):
         self.assertEqual(self.compare()["status"], "match")
 
     def test_rtl_shape_and_first_different_signed_potential(self):
-        steps = self.golden["steps"]
-        for row in steps:
-            row["potentials"] = row.pop("potentials_raw")
+        steps = [
+            {"step": row["step"], "consumed_tick": row["consumed_tick"],
+             "spike_word": row["spike_word"], "potentials": row["potentials_raw"]}
+            for row in self.golden["steps"]
+        ]
+        self.golden["steps"] = steps
         self.assertEqual(self.compare()["status"], "match")
         steps[0]["potentials"][6] += 1
         steps[1]["spike_word"] ^= 1
@@ -105,6 +108,29 @@ class TraceComparisonTests(unittest.TestCase):
         self.assertEqual(int(first["expected"], 16) ^ int(first["observed"], 16), 1 << 63)
         self.assertEqual(traces.compare("v7", trace)["status"], "unsupported")
 
+    def test_absent_portfolio_state_preserves_step_and_earlier_mismatch(self):
+        trace = traces.reference("v7")
+        del trace["operations"][-1]["expected"]
+        partial = traces.compare("v7", trace)
+        self.assertEqual(partial["status"], "unobserved")
+        self.assertEqual(partial["unobserved"], [{"step": 17, "field": "sample"}])
+        state = trace["operations"][1]["expected"]
+        state["spikes"].pop()
+        report = traces.compare("v7", trace)
+        self.assertEqual(report["status"], "mismatch")
+        self.assertEqual(report["first_divergence"]["tick"], 1)
+        state["last_sequence"] = "42"
+        self.assertEqual(traces.compare("v7", trace)["status"], "unsupported")
+
+    def test_browser_input_zero_survives_json_round_trip(self):
+        for profile in ("v7", "v8"):
+            trace = traces.reference(profile)
+            samples = trace["operations"][0]["samples"]
+            samples[2] = 0
+            self.assertEqual(traces.compare(profile, trace)["status"], "match")
+            samples[2] = False
+            self.assertEqual(traces.compare(profile, trace)["status"], "unsupported")
+
     def test_portfolio_goldens_keep_their_own_width_and_clock(self):
         for name, width in (("v7", 48), ("v8", 64)):
             trace = traces.reference(name)
@@ -123,21 +149,19 @@ class TraceComparisonTests(unittest.TestCase):
 
     def test_cli_reports_bitmap_and_refuses_duplicate_json_keys(self):
         self.golden["steps"][1]["spike_word"] ^= 0x8000
-        with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp) / "trace.json"
-            path.write_text(json.dumps(self.golden), encoding="utf-8")
-            output = io.StringIO()
-            with redirect_stdout(output):
-                self.assertEqual(traces.main([str(path)]), 1)
-            report = json.loads(output.getvalue())
-            self.assertEqual(report["board_observations"], [])
-            self.assertEqual(report["first_divergence"], {
-                "step": 1, "tick": 11, "field": "spike_word",
-                "expected": "0xa", "observed": "0x800a",
-            })
-            path.write_text('{"steps": [], "steps": []}', encoding="utf-8")
-            with redirect_stderr(io.StringIO()):
-                self.assertEqual(traces.main([str(path)]), 2)
+        trace = io.BytesIO(json.dumps(self.golden).encode())
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(traces.main([], stream=trace), 1)
+        report = json.loads(output.getvalue())
+        self.assertEqual(report["board_observations"], [])
+        self.assertEqual(report["first_divergence"], {
+            "step": 1, "tick": 11, "field": "spike_word",
+            "expected": "0xa", "observed": "0x800a",
+        })
+        bad = io.BytesIO(b'{"steps": [], "steps": []}')
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(traces.main([], stream=bad), 2)
 
     def test_fixture_digest_rejects_drift(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -145,3 +169,6 @@ class TraceComparisonTests(unittest.TestCase):
             path.write_bytes(b"{}")
             with self.assertRaisesRegex(ValueError, "SHA-256"):
                 traces.pinned(path)
+            unpinned = Path(temp) / "unknown.json"
+            with self.assertRaisesRegex(ValueError, "no digest pin"):
+                traces.pinned(unpinned)

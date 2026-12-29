@@ -62,7 +62,7 @@ rustc --edition 2024 -D warnings --test tools/supervisor_trace.rs -o target/trac
 target/trace_tests
 rustc --edition 2024 -D warnings tools/supervisor_trace.rs -o target/supervisor_trace
 target/supervisor_trace > target/observed.json
-python3 -m tools.compare_traces target/observed.json
+python3 -m tools.compare_traces < target/observed.json
 python3 -m unittest tests.test_compare_traces -v
 cargo clippy --locked --all-targets --features myelin,training -- -D warnings
 cargo test --locked

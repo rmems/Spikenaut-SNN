@@ -63,7 +63,7 @@ jobs:
           "$RUNNER_TEMP/trace_tests"
           rustc --edition 2024 -D warnings tools/supervisor_trace.rs -o "$RUNNER_TEMP/supervisor_trace"
           "$RUNNER_TEMP/supervisor_trace" > "$RUNNER_TEMP/observed.json"
-          python3 -m tools.compare_traces "$RUNNER_TEMP/observed.json"
+          python3 -m tools.compare_traces < "$RUNNER_TEMP/observed.json"
 
       - name: Clippy
         # `--all-features` would activate `myelin-cuda` (cust + nvtx), whose
