@@ -56,6 +56,14 @@ Don't claim otherwise in docs or comments.
 
 ```bash
 cargo fmt --check
+rustfmt --edition 2024 --check tools/supervisor_trace.rs
+mkdir -p target
+rustc --edition 2024 -D warnings --test tools/supervisor_trace.rs -o target/trace_tests
+target/trace_tests
+rustc --edition 2024 -D warnings tools/supervisor_trace.rs -o target/supervisor_trace
+target/supervisor_trace > target/observed.json
+python3 -m tools.compare_traces target/observed.json
+python3 -m unittest tests.test_compare_traces -v
 cargo clippy --locked --all-targets --features myelin,training -- -D warnings
 cargo test --locked
 cargo check --locked --no-default-features

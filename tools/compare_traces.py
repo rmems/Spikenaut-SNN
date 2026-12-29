@@ -1,0 +1,253 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""Compare software observations with one digest-pinned neural trace."""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+
+from .model_bank_errors import BankParseError
+from .model_bank_json import _parse_json
+from .verify_exp025_provenance import BANK
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "neural_traces"
+REFERENCES = {
+    "supervisor": "expected_trace.json",
+    "v7": "contract7-seed9-trace.json",
+    "v8": "contract8-seed9-trace.json",
+}
+PINS = {
+    "expected_trace.json": "88f708bea74c2b0268e9a61f97fec0876e2e5efa5f89b6d9a6d9db36f8886c1c",
+    "inputs.mem": "fdee4aa22021ec3b24fa539c7695e142c35ebcb710c770fa762fdf23269283ea",
+    "contract7-seed9-trace.json": "f42088cec5a68d5deeab91bd7e48ab797ddfbd20a8fc6aaec5a56e9c35b9e06d",
+    "contract8-seed9-trace.json": "b73c7626253b9175d1a4cc9764998bf591c8bdfa801bac9bf2963c7f7b43abf5",
+    # supervisor_parity_v1 manifest, bank.content_digests_sha256
+    "parameters_weights.mem": "825969873444d215d09920e69592700a2cc8594d92e7b14c4059eef8919fe4f3",
+    "parameters.mem": "2aff910820757f7015f7097dae0aa00f631fc49d2a5df912b35ba92e309f7a70",
+    "parameters_decay.mem": "bbb575d31ebd5e0386037c3421d17212b3645522f4e64d02272bb5d6abc0610d",
+}
+
+
+def same_json(left, right):
+    # Python equality alone would accept JSON true in place of the integer 1.
+    return json.dumps(left, sort_keys=True) == json.dumps(right, sort_keys=True)
+
+
+def pinned(path):
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != PINS[path.name]:
+        raise ValueError(f"SHA-256 mismatch for {path.name}")
+    return data.decode("utf-8")
+
+
+def reference(profile):
+    path = FIXTURES / REFERENCES[profile]
+    trace = _parse_json(pinned(path), source=path)
+    if profile == "supervisor":
+        for name in ("parameters_weights.mem", "parameters.mem", "parameters_decay.mem"):
+            pinned(BANK / name)
+        words = pinned(FIXTURES / "inputs.mem").splitlines()
+        inputs = [word for word in words if not word.startswith("//")]
+        if inputs != [word for row in trace["steps"] for word in row["lanes_q88"]]:
+            raise ValueError("stimulus words disagree with the golden trace")
+    return trace
+
+
+def integer(value, low, high):
+    return isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
+
+
+def valid_potentials(values, width, valid_word):
+    return isinstance(values, list) and len(values) == width and all(map(valid_word, values))
+
+
+def binary32(word):
+    return (
+        isinstance(word, str)
+        and re.fullmatch("[0-9a-f]{8}", word)
+        and int(word, 16) & 0x7F800000 != 0x7F800000
+    )
+
+
+def same_stimuli(golden, steps):
+    # The RTL testbench identifies its inputs by fixture name. The standalone
+    # Rust producer additionally echoes all 16 words, including sign and zero.
+    for row in steps:
+        words = golden["steps"][row["step"]]["lanes_q88"]
+        if "lanes_q88" in row and row["lanes_q88"] != words:
+            return False
+        if "lanes_raw" in row:
+            signed = [int.from_bytes(bytes.fromhex(w), "big", signed=True) for w in words]
+            if not same_json(signed, row["lanes_raw"]):
+                return False
+    return True
+
+
+def supervisor_rows(trace):
+    steps = trace.get("steps")
+    if not isinstance(steps, list):
+        raise ValueError("expected a steps array")
+    previous = -1
+    for row in steps:
+        if not isinstance(row, dict) or not integer(row.get("step"), previous + 1, 15):
+            raise ValueError("expected increasing unique steps in 0..15")
+        previous = row["step"]
+        tick = row.get("consumed_tick")
+        if tick is not None and not integer(tick, 1, 2**63 - 1):
+            raise ValueError("invalid consumed_tick")
+        spikes = row.get("spike_word")
+        if spikes is not None and not integer(spikes, 0, 65535):
+            raise ValueError("invalid spike_word")
+        if "potentials_raw" in row and "potentials" in row:
+            raise ValueError("ambiguous potential arrays")
+        potentials = row.get("potentials_raw", row.get("potentials"))
+        if potentials is not None and not valid_potentials(
+            potentials, 16, lambda v: integer(v, -32768, 32767)
+        ):
+            raise ValueError("expected 16 signed Q8.8 words")
+        yield previous, (tick, spikes, potentials)
+
+
+def portfolio_rows(trace, width):
+    for op in trace["operations"]:
+        if op["op"] != "step":
+            continue
+        state = op.get("expected")
+        if not isinstance(state, dict):
+            raise ValueError("expected a portfolio step state")
+        bits = state.get("potential_bits")
+        if bits is not None and not valid_potentials(bits, width, binary32):
+            raise ValueError(f"expected {width} finite binary32 bit patterns")
+        indices = state.get("spikes")
+        spikes = None
+        if indices is not None:
+            if not isinstance(indices, list) or not all(integer(i, 0, width - 1) for i in indices):
+                raise ValueError("invalid portfolio spike indices")
+            if len(set(indices)) != len(indices):
+                raise ValueError("duplicate portfolio spike index")
+            spikes = sum(1 << i for i in indices)
+        tick = state.get("completed_step")
+        if tick is not None and (not isinstance(tick, str) or not re.fullmatch("[1-9][0-9]*", tick)):
+            raise ValueError("invalid completed_step")
+        yield int(tick) if tick is not None else None, spikes, bits
+
+
+def same_operations(expected, observed):
+    """The input sequence, including steps without new packets, defines the run."""
+    if not isinstance(observed, list) or len(expected) != len(observed):
+        return False
+    for left, right in zip(expected, observed, strict=True):
+        if not isinstance(right, dict) or left["op"] != right.get("op"):
+            return False
+        if left["op"] == "input" and not same_json(left, right):
+            return False
+        if left["op"] == "step":
+            state = right.get("expected")
+            if not isinstance(state, dict) or state.get("status") != "ok":
+                return False
+            if state.get("last_sequence") != left["expected"]["last_sequence"]:
+                return False
+    return True
+
+
+def first_difference(word, actual_word, potentials, values):
+    if actual_word is not None and word != actual_word:
+        return {"field": "spike_word", "expected": hex(word), "observed": hex(actual_word)}
+    if values is not None:
+        for index, (left, right) in enumerate(zip(potentials, values, strict=True)):
+            if left != right:
+                return {"field": "potentials", "neuron": index,
+                        "expected": left, "observed": right}
+    return None
+
+
+def compare_rows(expected, observed):
+    missing = []
+    first = None
+    aligned = 0
+    for step, (tick, word, potentials) in expected.items():
+        actual_tick, actual_word, values = observed.get(step, (None, None, None))
+        if actual_tick is None:
+            missing.append({"step": step, "field": "sample"})
+            continue
+        if actual_tick != tick:
+            return {
+                "status": "mismatch" if first else "unaligned",
+                "aligned_samples": aligned,
+                "step": step,
+                "expected": tick,
+                "observed": actual_tick,
+                "first_divergence": first,
+                "unobserved": missing,
+            }
+        aligned += 1
+        if actual_word is None:
+            missing.append({"step": step, "field": "spike_word"})
+        if values is None:
+            missing.append({"step": step, "field": "potentials"})
+        if first is None:
+            difference = first_difference(word, actual_word, potentials, values)
+            if difference:
+                first = {"step": step, "tick": tick, **difference}
+    status = "unobserved" if missing else "match"
+    if first:
+        status = "mismatch"
+    return {"status": status, "aligned_samples": aligned,
+            "first_divergence": first, "unobserved": missing}
+
+
+def compare(profile, candidate):
+    golden = reference(profile)
+    if not isinstance(candidate, dict):
+        raise ValueError("expected a trace object")
+    if profile == "supervisor":
+        if candidate.get("fixture") != golden["fixture"] or not same_json(
+            candidate.get("ticks_per_frame"), golden["ticks_per_frame"]
+        ):
+            return {"status": "unsupported", "reason": "different model or sampling profile"}
+        observed = dict(supervisor_rows(candidate))
+        if not same_stimuli(golden, candidate["steps"]):
+            return {"status": "unsupported", "reason": "different stimulus words"}
+        return compare_rows(dict(supervisor_rows(golden)), observed)
+
+    if (
+        not same_json(candidate.get("config"), golden["config"])
+        or candidate.get("seed") != golden["seed"]
+        or not same_operations(golden["operations"], candidate.get("operations"))
+    ):
+        return {"status": "unsupported", "reason": "different adapter, seed or input sequence"}
+    width = 48 if profile == "v7" else 64
+    expected = dict(enumerate(portfolio_rows(golden, width)))
+    observed = dict(enumerate(portfolio_rows(candidate, width)))
+    return compare_rows(expected, observed)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("observation", type=Path)
+    parser.add_argument("--reference", choices=REFERENCES, default="supervisor")
+    args = parser.parse_args(argv)
+    try:
+        data = args.observation.read_bytes()
+        trace = _parse_json(data.decode("utf-8"), source=args.observation)
+        report = compare(args.reference, trace)
+    except (ValueError, OSError, BankParseError) as exc:
+        print(f"invalid trace: {exc}", file=sys.stderr)
+        return 2
+    report.update(
+        reference=args.reference,
+        reference_sha256=PINS[REFERENCES[args.reference]],
+        observed_sha256=hashlib.sha256(data).hexdigest(),
+        clock="fabric_consumed_tick" if args.reference == "supervisor" else "adapter_completed_step",
+        evidence="offline_fixture_comparison",
+        unsupported_fields=["output_class", "aux_word"],
+        board_observations=[],
+    )
+    print(json.dumps(report, sort_keys=True))
+    return {"match": 0, "mismatch": 1}.get(report["status"], 2)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

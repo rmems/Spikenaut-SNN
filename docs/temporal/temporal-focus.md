@@ -36,9 +36,11 @@ retention window. With one source event on axon 2 at tick 0 and one matching
 context event at tick 1, a unit readout yields 1 for discrete attention and
 `exp(-1)` for temporal attention at τ = 1 tick.
 
-Preserve 16 lanes in the logical stimulus. The current silicon consumes the
-lowest nonzero lane, so at most one of lanes 0–4 may carry an event in each
-frame of a board-compatible candidate. Lanes 5–15 stay zero. Encode the selected
+Preserve 16 lanes in the logical stimulus. This replay experiment limits each
+frame to one event on lanes 0–4 to preserve one input tick per frame. The
+[pinned v3 supervisor](neural-traces.md) drains multiple active lanes in
+ascending order over consecutive ticks and returns the final snapshot.
+Lanes 5–15 stay zero in this experiment. Encode the selected
 amplitude on the signed Q8.8 grid. Every nonzero word on the selected lane
 produces the same binary event regardless of sign or magnitude. Julia's event
 value can retain both. Board comparisons therefore

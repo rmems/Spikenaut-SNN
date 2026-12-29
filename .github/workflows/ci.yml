@@ -56,6 +56,15 @@ jobs:
       - name: Format
         run: cargo fmt --check
 
+      - name: Compare CPU LIF replay with the supervisor fixture
+        run: |
+          rustfmt --edition 2024 --check tools/supervisor_trace.rs
+          rustc --edition 2024 -D warnings --test tools/supervisor_trace.rs -o "$RUNNER_TEMP/trace_tests"
+          "$RUNNER_TEMP/trace_tests"
+          rustc --edition 2024 -D warnings tools/supervisor_trace.rs -o "$RUNNER_TEMP/supervisor_trace"
+          "$RUNNER_TEMP/supervisor_trace" > "$RUNNER_TEMP/observed.json"
+          python3 -m tools.compare_traces "$RUNNER_TEMP/observed.json"
+
       - name: Clippy
         # `--all-features` would activate `myelin-cuda` (cust + nvtx), whose
         # build needs a CUDA 13.2+ toolkit and driver this runner does not
@@ -149,6 +158,9 @@ jobs:
           python3 -m tools.live_stim_parity --self-test
       - name: Check single-lane temporal replay preparation
         run: python3 -m unittest tests.test_temporal_replay -v
+
+      - name: Check neural trace alignment and mismatch reporting
+        run: python3 -m unittest tests.test_compare_traces -v
 
       # Output-row -> decision contract (RM-1328). Python reference vs the
       # committed golden pin; `cargo test` asserts the Rust half against the

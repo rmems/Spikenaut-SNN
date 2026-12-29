@@ -1,0 +1,147 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""Positive, negative, and unsupported controls for the common trace case."""
+
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from tools import compare_traces as traces
+
+
+class TraceComparisonTests(unittest.TestCase):
+    def setUp(self):
+        self.golden = traces.reference("supervisor")
+
+    def compare(self):
+        return traces.compare("supervisor", self.golden)
+
+    def test_pinned_clock_and_inputs(self):
+        tick = 3
+        for row in self.golden["steps"]:
+            events = [i for i, word in enumerate(row["lanes_q88"]) if word != "0000"]
+            self.assertEqual(row["active_lanes"], events)
+            tick += max(1, len(events))
+            self.assertEqual(row["consumed_tick"], tick)
+            tick += 6
+        self.assertEqual(self.golden["steps"][5]["active_lanes"], [])
+        self.assertEqual(self.golden["steps"][6]["consumed_tick"], 48)
+        self.assertEqual(self.golden["steps"][7]["lanes_q88"][2], "7FFF")
+        self.assertEqual(self.golden["steps"][8]["lanes_q88"][2], "FF00")
+        self.assertEqual(self.compare()["aligned_samples"], 16)
+        self.assertEqual(self.compare()["status"], "match")
+
+    def test_rtl_shape_and_first_different_signed_potential(self):
+        steps = self.golden["steps"]
+        for row in steps:
+            row["potentials"] = row.pop("potentials_raw")
+        self.assertEqual(self.compare()["status"], "match")
+        steps[0]["potentials"][6] += 1
+        steps[1]["spike_word"] ^= 1
+        self.assertEqual(self.compare()["first_divergence"], {
+            "step": 0, "tick": 4, "field": "potentials", "neuron": 6,
+            "expected": -256, "observed": -255,
+        })
+
+    def test_alignment_precedes_state(self):
+        row = self.golden["steps"][6]
+        row.update(consumed_tick=46, spike_word=1)
+        report = self.compare()
+        self.assertEqual(report["status"], "unaligned")
+        self.assertEqual(report["step"], 6)
+        self.assertIsNone(report["first_divergence"])
+
+    def test_host_tick_never_substitutes_for_fabric_tick(self):
+        row = self.golden["steps"][5]
+        row["tick"] = row.pop("consumed_tick")
+        row["spike_word"] ^= 1
+        report = self.compare()
+        self.assertEqual(report["status"], "unobserved")
+        self.assertEqual(report["aligned_samples"], 15)
+        self.assertIsNone(report["first_divergence"])
+
+    def test_missing_and_quiet_are_distinct(self):
+        steps = self.golden["steps"]
+        del steps[5]["spike_word"]
+        del steps[6]["potentials_raw"]
+        del steps[7]
+        report = self.compare()
+        self.assertEqual(report["status"], "unobserved")
+        self.assertEqual(report["unobserved"], [
+            {"step": 5, "field": "spike_word"}, {"step": 6, "field": "potentials"},
+            {"step": 7, "field": "sample"},
+        ])
+
+    def test_invalid_values_and_duplicate_steps(self):
+        for key, value in (("step", 0), ("step", True), ("spike_word", 65536),
+                           ("potentials_raw", [32768] * 16), ("potentials_raw", [0])):
+            with self.subTest(key=key, value=value):
+                trace = traces.reference("supervisor")
+                trace["steps"][1][key] = value
+                with self.assertRaises(ValueError):
+                    traces.compare("supervisor", trace)
+
+    def test_incompatible_contract_or_stimulus(self):
+        self.golden["steps"][0]["lanes_raw"] = [0] * 16
+        self.assertEqual(self.compare()["status"], "unsupported")
+        del self.golden["steps"][0]["lanes_raw"]
+        self.golden["ticks_per_frame"] = 1
+        self.assertEqual(self.compare()["status"], "unsupported")
+
+    def test_late_clock_drift_preserves_earlier_aligned_mismatch(self):
+        self.golden["steps"][1]["spike_word"] ^= 1
+        self.golden["steps"][6]["consumed_tick"] -= 2
+        report = self.compare()
+        self.assertEqual(report["status"], "mismatch")
+        self.assertEqual(report["first_divergence"]["tick"], 11)
+        self.assertEqual(report["aligned_samples"], 6)
+
+    def test_v8_high_bit_does_not_get_truncated_to_supervisor_width(self):
+        trace = traces.reference("v8")
+        trace["operations"][1]["expected"]["spikes"].append(63)
+        first = traces.compare("v8", trace)["first_divergence"]
+        self.assertEqual(int(first["expected"], 16) ^ int(first["observed"], 16), 1 << 63)
+        self.assertEqual(traces.compare("v7", trace)["status"], "unsupported")
+
+    def test_portfolio_goldens_keep_their_own_width_and_clock(self):
+        for name, width in (("v7", 48), ("v8", 64)):
+            trace = traces.reference(name)
+            self.assertEqual(traces.compare("supervisor", trace)["status"], "unsupported")
+            report = traces.compare(name, trace)
+            self.assertEqual(report["status"], "match")
+            self.assertEqual(report["aligned_samples"], 18)
+            state = trace["operations"][1]["expected"]
+            self.assertEqual(len(state["potential_bits"]), width)
+            bits = int(state["potential_bits"][-1], 16)
+            state["potential_bits"][-1] = f"{bits ^ 1:08x}"
+            first = traces.compare(name, trace)["first_divergence"]
+            self.assertEqual((first["tick"], first["neuron"]), (1, width - 1))
+            trace["operations"][0]["samples"][0] = 0.0
+            self.assertEqual(traces.compare(name, trace)["status"], "unsupported")
+
+    def test_cli_reports_bitmap_and_refuses_duplicate_json_keys(self):
+        self.golden["steps"][1]["spike_word"] ^= 0x8000
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "trace.json"
+            path.write_text(json.dumps(self.golden), encoding="utf-8")
+            output = io.StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(traces.main([str(path)]), 1)
+            report = json.loads(output.getvalue())
+            self.assertEqual(report["board_observations"], [])
+            self.assertEqual(report["first_divergence"], {
+                "step": 1, "tick": 11, "field": "spike_word",
+                "expected": "0xa", "observed": "0x800a",
+            })
+            path.write_text('{"steps": [], "steps": []}', encoding="utf-8")
+            with redirect_stderr(io.StringIO()):
+                self.assertEqual(traces.main([str(path)]), 2)
+
+    def test_fixture_digest_rejects_drift(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "expected_trace.json"
+            path.write_bytes(b"{}")
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                traces.pinned(path)
