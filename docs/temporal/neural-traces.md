@@ -100,7 +100,10 @@ JSONL log alone cannot establish fabric alignment.
 
 Use `--reference v7` or `--reference v8` for adapter JSON in the upstream
 operation format. Preserve config, seed, input operations and last sequence.
-Place observed per-step state in the fixture's `expected` slot. The adapter
+Place observed per-step state in the fixture's `expected` slot. Keep a step
+operation even on timeout. A missing response, non-`ok` status or absent
+sequence leaves that step unobserved. A conflicting sequence makes the
+input history incompatible. The adapter
 clock is the decimal `completed_step`, beginning at 1. Each zero-based spike
 index sets its bitmap bit. Compare finite binary32 `potential_bits` as eight
 lowercase hex digits, preserving signed zero. The scoring scope covers

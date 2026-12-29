@@ -139,11 +139,9 @@ def portfolio_rows(trace, width):
         if op["op"] != "step":
             continue
         state = op.get("expected")
-        if state is None:
+        if state is None or state.get("status") != "ok" or "last_sequence" not in state:
             yield None, None, None
             continue
-        if not isinstance(state, dict):
-            raise ValueError("expected a portfolio step state")
         bits = state.get("potential_bits")
         if bits is not None and not valid_potentials(bits, width, binary32):
             raise ValueError(f"expected {width} finite binary32 bit patterns")
@@ -166,11 +164,9 @@ def same_operation(left, right):
     state = right.get("expected")
     if state is None:
         return True
-    return (
-        isinstance(state, dict)
-        and state.get("status") == "ok"
-        and state.get("last_sequence") == left["expected"]["last_sequence"]
-    )
+    if not isinstance(state, dict):
+        raise ValueError("expected a portfolio step state")
+    return "last_sequence" not in state or state["last_sequence"] == left["expected"]["last_sequence"]
 
 
 def same_operations(expected, observed):

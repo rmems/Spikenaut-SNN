@@ -131,6 +131,19 @@ class TraceComparisonTests(unittest.TestCase):
             samples[2] = False
             self.assertEqual(traces.compare(profile, trace)["status"], "unsupported")
 
+    def test_failed_step_keeps_its_slot_and_cannot_hide_an_earlier_difference(self):
+        trace = traces.reference("v8")
+        final = trace["operations"][-1]
+        final["expected"] = {"status": "timeout"}
+        report = traces.compare("v8", trace)
+        self.assertEqual(report["status"], "unobserved")
+        self.assertEqual(report["aligned_samples"], 17)
+        trace["operations"][1]["expected"]["spikes"].pop()
+        report = traces.compare("v8", trace)
+        self.assertEqual(report["first_divergence"]["tick"], 1)
+        final["expected"]["last_sequence"] = "wrong"
+        self.assertEqual(traces.compare("v8", trace)["status"], "unsupported")
+
     def test_portfolio_goldens_keep_their_own_width_and_clock(self):
         for name, width in (("v7", 48), ("v8", 64)):
             trace = traces.reference(name)
