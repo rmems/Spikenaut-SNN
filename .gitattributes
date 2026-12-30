@@ -15,3 +15,6 @@
 snn_model.json text eol=lf
 tools/fixtures/model_bank/*/checkpoints/ok.bin text eol=lf
 model_bank.json text eol=lf
+
+# Byte-exact upstream reference traces used by tools.compare_traces.
+tools/fixtures/neural_traces/* text eol=lf

@@ -677,6 +677,11 @@ The [TemporalFocus primitive audit](docs/temporal/temporal-focus.md) maps the
 ordered lane/tick stream to Julia's event types and identifies which temporal
 operations can be evaluated on the host.
 
+The [offline neural trace comparison](docs/temporal/neural-traces.md) checks
+the signed discrete LIF case against the supervisor fixture and keeps the
+portfolio adapter's V7 and V8 traces on their own clocks. A multi-lane frame
+returns a snapshot only after the final lane drains.
+
 ## The Story
 
 In 2013, a severe concussion left me unable to process the world's data the way I used to. Without access to neuro-rehabilitation, I decided to research on my own, and I started building what would become Spikenaut -- a neuromorphic system that learns from the raw signals of the machines I run every day.  Originally inspired by the bottlenecks of my local GPU (RTX 5080), spent loads of money just to find out that I can't run massive LLM's on it for AI tutoring.  So naturally my curious mind went on the internet to find alternatives.  That is where I found Spiking Neural Networks, a low power alternative to traditional neural networks.
