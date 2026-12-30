@@ -2,6 +2,7 @@
 """Compare software observations with one digest-pinned neural trace."""
 
 import argparse
+from functools import partial
 import hashlib
 import json
 from pathlib import Path
@@ -133,7 +134,7 @@ def supervisor_rows(trace):
         if not isinstance(row, dict) or not integer(row.get("step"), previous + 1, 15):
             raise ValueError("expected increasing unique steps in 0..15")
         previous = row["step"]
-        yield previous, supervisor_state(row)
+        yield previous, row
 
 
 def spike_bitmap(indices, width):
@@ -154,19 +155,24 @@ def completed_step(tick):
     return int(tick)
 
 
-def portfolio_rows(trace, width):
-    for op in trace["operations"]:
-        if op["op"] != "step":
-            continue
-        state = op.get("expected")
-        if state is None or state.get("status") != "ok" or state.get("last_sequence") is None:
-            yield None, None, None
-            continue
-        bits = state.get("potential_bits")
-        if bits is not None and not valid_potentials(bits, width, binary32):
-            raise ValueError(f"expected {width} finite binary32 bit patterns")
-        spikes = spike_bitmap(state.get("spikes"), width)
-        yield completed_step(state.get("completed_step")), spikes, bits
+def portfolio_rows(trace):
+    steps = (op for op in trace["operations"] if op["op"] == "step")
+    return dict(enumerate(steps))
+
+
+def portfolio_state(op, width):
+    state = op.get("expected")
+    if state is None:
+        return None, None, None
+    if not isinstance(state, dict):
+        raise ValueError("expected a portfolio step state")
+    if state.get("status") != "ok" or state.get("last_sequence") is None:
+        return None, None, None
+    bits = state.get("potential_bits")
+    if bits is not None and not valid_potentials(bits, width, binary32):
+        raise ValueError(f"expected {width} finite binary32 bit patterns")
+    spikes = spike_bitmap(state.get("spikes"), width)
+    return completed_step(state.get("completed_step")), spikes, bits
 
 
 def valid_pointer_samples(samples):
@@ -197,10 +203,9 @@ def same_operation(left, right):
     if left["op"] == "input":
         return same_pointer_packet(left, right)
     state = right.get("expected")
-    if state is None:
-        return True
+    # Check any reported sequence up front. Decode the response at its own step.
     if not isinstance(state, dict):
-        raise ValueError("expected a portfolio step state")
+        return True
     sequence = state.get("last_sequence")
     return sequence is None or sequence == left["expected"]["last_sequence"]
 
@@ -212,13 +217,16 @@ def same_operations(expected, observed):
     return all(same_operation(left, right) for left, right in zip(expected, observed, strict=True))
 
 
-def first_difference(word, actual_word, potentials, values):
+def first_difference(step, expected, observed):
+    tick, word, potentials = expected
+    _, actual_word, values = observed
     if actual_word is not None and word != actual_word:
-        return {"field": "spike_word", "expected": hex(word), "observed": hex(actual_word)}
+        return {"step": step, "tick": tick, "field": "spike_word",
+                "expected": hex(word), "observed": hex(actual_word)}
     if values is not None:
         for index, (left, right) in enumerate(zip(potentials, values, strict=True)):
             if left != right:
-                return {"field": "potentials", "neuron": index,
+                return {"step": step, "tick": tick, "field": "potentials", "neuron": index,
                         "expected": left, "observed": right}
     return None
 
@@ -230,21 +238,35 @@ def unobserved_fields(step, word, potentials):
         yield {"step": step, "field": "potentials"}
 
 
-def comparison_report(aligned, first, missing, status):
+def comparison_report(aligned, first, missing, status="match"):
+    if first is not None:
+        status = "mismatch"
+    elif missing and status == "match":
+        status = "unobserved"
     return {
-        "status": "mismatch" if first is not None else status,
+        "status": status,
         "aligned_samples": aligned,
         "first_divergence": first,
         "unobserved": missing,
     }
 
 
-def compare_rows(expected, observed):
+def compare_rows(expected, observed, decode):
     missing = []
     first = None
     aligned = 0
-    for step, (tick, word, potentials) in expected.items():
-        actual_tick, actual_word, values = observed.get(step, (None, None, None))
+    for step, row in expected.items():
+        reference_state = decode(row)
+        tick = reference_state[0]
+        try:
+            state = decode(observed.get(step, {}))
+        except ValueError as exc:
+            if first is None:
+                raise
+            report = comparison_report(aligned, first, missing)
+            report["invalid_sample"] = {"step": step, "reason": str(exc)}
+            return report
+        actual_tick, actual_word, values = state
         if actual_tick is None:
             missing.append({"step": step, "field": "sample"})
             continue
@@ -254,10 +276,8 @@ def compare_rows(expected, observed):
         aligned += 1
         missing.extend(unobserved_fields(step, actual_word, values))
         if first is None:
-            difference = first_difference(word, actual_word, potentials, values)
-            if difference is not None:
-                first = {"step": step, "tick": tick, **difference}
-    return comparison_report(aligned, first, missing, "unobserved" if missing else "match")
+            first = first_difference(step, reference_state, state)
+    return comparison_report(aligned, first, missing)
 
 
 def compare_supervisor(golden, candidate):
@@ -268,7 +288,7 @@ def compare_supervisor(golden, candidate):
     observed = dict(supervisor_rows(candidate))
     if not same_stimuli(golden, candidate["steps"]):
         return {"status": "unsupported", "reason": "different stimulus words"}
-    return compare_rows(dict(supervisor_rows(golden)), observed)
+    return compare_rows(dict(supervisor_rows(golden)), observed, supervisor_state)
 
 
 def compare(profile, candidate):
@@ -284,9 +304,9 @@ def compare(profile, candidate):
     ):
         return {"status": "unsupported", "reason": "different adapter, seed or input sequence"}
     width = 48 if profile == "v7" else 64
-    expected = dict(enumerate(portfolio_rows(golden, width)))
-    observed = dict(enumerate(portfolio_rows(candidate, width)))
-    return compare_rows(expected, observed)
+    return compare_rows(
+        portfolio_rows(golden), portfolio_rows(candidate), partial(portfolio_state, width=width)
+    )
 
 
 def main(argv=None, *, stream=None):

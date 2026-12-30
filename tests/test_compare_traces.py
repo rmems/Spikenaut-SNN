@@ -101,6 +101,48 @@ class TraceComparisonTests(unittest.TestCase):
         self.assertEqual(report["first_divergence"]["tick"], 11)
         self.assertEqual(report["aligned_samples"], 6)
 
+    def assert_late_invalid_sample(self, profile, trace, tick, step, reason):
+        stream = io.BytesIO(json.dumps(trace).encode())
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(traces.main(["--reference", profile], stream=stream), 1)
+        report = json.loads(output.getvalue())
+        self.assertEqual(report["status"], "mismatch")
+        self.assertEqual(report["first_divergence"]["tick"], tick)
+        self.assertEqual(report["first_divergence"]["field"], "spike_word")
+        self.assertEqual(report["aligned_samples"], step)
+        self.assertEqual(report["invalid_sample"], {"step": step, "reason": reason})
+        self.assertEqual(report["unobserved"], [])
+
+    def test_malformed_supervisor_sample_preserves_earlier_mismatch(self):
+        rows = self.golden["steps"]
+        rows[-1]["potentials_raw"] = []
+        with self.assertRaisesRegex(ValueError, "expected 16 signed"):
+            self.compare()
+        rows[0]["spike_word"] ^= 1
+        self.assert_late_invalid_sample("supervisor", self.golden, 4, 15,
+                                        "expected 16 signed Q8.8 words")
+        rows[-1]["lanes_q88"] = []
+        self.assertEqual(self.compare()["status"], "unsupported")
+
+    def test_malformed_portfolio_sample_preserves_earlier_mismatch(self):
+        for profile, width in (("v7", 48), ("v8", 64)):
+            with self.subTest(profile=profile):
+                trace = traces.reference(profile)
+                operations = trace["operations"]
+                final = operations[-1]["expected"]
+                final["potential_bits"] = []
+                reason = f"expected {width} finite binary32 bit patterns"
+                with self.assertRaisesRegex(ValueError, reason):
+                    traces.compare(profile, trace)
+                operations[1]["expected"]["spikes"].pop()
+                self.assert_late_invalid_sample(profile, trace, 1, 17, reason)
+                final["last_sequence"] = "wrong"
+                self.assertEqual(traces.compare(profile, trace)["status"], "unsupported")
+                operations[-1]["expected"] = []
+                self.assert_late_invalid_sample(profile, trace, 1, 17,
+                                                "expected a portfolio step state")
+
     def test_v8_high_bit_does_not_get_truncated_to_supervisor_width(self):
         trace = traces.reference("v8")
         trace["operations"][1]["expected"]["spikes"].append(63)

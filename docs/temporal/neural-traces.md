@@ -121,7 +121,11 @@ mismatch, with the first differing sample, field and values. Bitmap comparison
 precedes potential comparison, which uses ascending neuron order. Exit 2
 covers incompatible profiles and invalid input. Missing observations leave
 their original slots empty and scoring continues. An incomplete trace returns
-2 only when all observed states agree. A wrong tick stops scoring immediately
-and returns 2 unless an earlier aligned difference already established exit 1.
+2 only when all observed states agree. The comparator checks the input
+schedule and profile before scoring. A wrong tick or malformed response stops
+scoring at that sample and returns 2 unless an earlier aligned difference
+already established exit 1. In that case the report keeps `first_divergence`
+and records the malformed response's zero-based step and reason in
+`invalid_sample`, or the expected and observed ticks for clock drift.
 The two SHA-256 values identify the reference and supplied bytes.
 A file compared with itself exercises the parser only.
