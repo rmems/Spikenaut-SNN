@@ -104,13 +104,16 @@ def same_stimuli(golden, steps):
     return True
 
 
+def optional_integer(row, field, low, high):
+    value = row.get(field)
+    if value is not None and not integer(value, low, high):
+        raise ValueError(f"invalid {field}")
+    return value
+
+
 def supervisor_state(row):
-    tick = row.get("consumed_tick")
-    if tick is not None and not integer(tick, 1, 2**63 - 1):
-        raise ValueError("invalid consumed_tick")
-    spikes = row.get("spike_word")
-    if spikes is not None and not integer(spikes, 0, 65535):
-        raise ValueError("invalid spike_word")
+    tick = optional_integer(row, "consumed_tick", 1, 2**63 - 1)
+    spikes = optional_integer(row, "spike_word", 0, 65535)
     if "potentials_raw" in row and "potentials" in row:
         raise ValueError("ambiguous potential arrays")
     potentials = row.get("potentials_raw", row.get("potentials"))
@@ -166,14 +169,21 @@ def portfolio_rows(trace, width):
         yield completed_step(state.get("completed_step")), spikes, bits
 
 
+def valid_pointer_samples(samples):
+    return (
+        isinstance(samples, list)
+        and len(samples) == 3
+        and all(isinstance(value, (int, float)) and not isinstance(value, bool)
+                for value in samples)
+    )
+
+
 def same_pointer_packet(left, right):
     """Match the three Float32Array words consumed by the portfolio adapter."""
     if left.keys() != right.keys() or left["sequence"] != right["sequence"]:
         return False
     samples = right["samples"]
-    if not isinstance(samples, list) or len(samples) != 3:
-        return False
-    if any(isinstance(v, bool) or not isinstance(v, (float, int)) for v in samples):
+    if not valid_pointer_samples(samples):
         return False
     try:
         return struct.pack(">3f", *left["samples"]) == struct.pack(">3f", *samples)
@@ -220,6 +230,15 @@ def unobserved_fields(step, word, potentials):
         yield {"step": step, "field": "potentials"}
 
 
+def comparison_report(aligned, first, missing, status):
+    return {
+        "status": "mismatch" if first is not None else status,
+        "aligned_samples": aligned,
+        "first_divergence": first,
+        "unobserved": missing,
+    }
+
+
 def compare_rows(expected, observed):
     missing = []
     first = None
@@ -230,25 +249,26 @@ def compare_rows(expected, observed):
             missing.append({"step": step, "field": "sample"})
             continue
         if actual_tick != tick:
-            return {
-                "status": "mismatch" if first else "unaligned",
-                "aligned_samples": aligned,
-                "step": step,
-                "expected": tick,
-                "observed": actual_tick,
-                "first_divergence": first,
-                "unobserved": missing,
-            }
+            report = comparison_report(aligned, first, missing, "unaligned")
+            return dict(report, step=step, expected=tick, observed=actual_tick)
         aligned += 1
         missing.extend(unobserved_fields(step, actual_word, values))
-        difference = first_difference(word, actual_word, potentials, values)
-        if first is None and difference:
-            first = {"step": step, "tick": tick, **difference}
-    status = "unobserved" if missing else "match"
-    if first:
-        status = "mismatch"
-    return {"status": status, "aligned_samples": aligned,
-            "first_divergence": first, "unobserved": missing}
+        if first is None:
+            difference = first_difference(word, actual_word, potentials, values)
+            if difference is not None:
+                first = {"step": step, "tick": tick, **difference}
+    return comparison_report(aligned, first, missing, "unobserved" if missing else "match")
+
+
+def compare_supervisor(golden, candidate):
+    if candidate.get("fixture") != golden["fixture"] or not same_json(
+        candidate.get("ticks_per_frame"), golden["ticks_per_frame"]
+    ):
+        return {"status": "unsupported", "reason": "different model or sampling profile"}
+    observed = dict(supervisor_rows(candidate))
+    if not same_stimuli(golden, candidate["steps"]):
+        return {"status": "unsupported", "reason": "different stimulus words"}
+    return compare_rows(dict(supervisor_rows(golden)), observed)
 
 
 def compare(profile, candidate):
@@ -256,15 +276,7 @@ def compare(profile, candidate):
     if not isinstance(candidate, dict):
         raise ValueError("expected a trace object")
     if profile == "supervisor":
-        if candidate.get("fixture") != golden["fixture"] or not same_json(
-            candidate.get("ticks_per_frame"), golden["ticks_per_frame"]
-        ):
-            return {"status": "unsupported", "reason": "different model or sampling profile"}
-        observed = dict(supervisor_rows(candidate))
-        if not same_stimuli(golden, candidate["steps"]):
-            return {"status": "unsupported", "reason": "different stimulus words"}
-        return compare_rows(dict(supervisor_rows(golden)), observed)
-
+        return compare_supervisor(golden, candidate)
     if (
         not same_json(candidate.get("config"), golden["config"])
         or candidate.get("seed") != golden["seed"]
