@@ -112,8 +112,11 @@ def optional_integer(row, field, low, high):
     return value
 
 
+def supervisor_tick(row):
+    return optional_integer(row, "consumed_tick", 1, 2**63 - 1)
+
+
 def supervisor_state(row):
-    tick = optional_integer(row, "consumed_tick", 1, 2**63 - 1)
     spikes = optional_integer(row, "spike_word", 0, 65535)
     if "potentials_raw" in row and "potentials" in row:
         raise ValueError("ambiguous potential arrays")
@@ -122,7 +125,7 @@ def supervisor_state(row):
         potentials, 16, lambda v: integer(v, -32768, 32767)
     ):
         raise ValueError("expected 16 signed Q8.8 words")
-    return tick, spikes, potentials
+    return spikes, potentials
 
 
 def supervisor_rows(trace):
@@ -156,23 +159,26 @@ def completed_step(tick):
 
 
 def portfolio_rows(trace):
-    steps = (op for op in trace["operations"] if op["op"] == "step")
+    steps = (op.get("expected") for op in trace["operations"] if op["op"] == "step")
     return dict(enumerate(steps))
 
 
-def portfolio_state(op, width):
-    state = op.get("expected")
+def portfolio_tick(state):
     if state is None:
-        return None, None, None
+        return None
     if not isinstance(state, dict):
         raise ValueError("expected a portfolio step state")
     if state.get("status") != "ok" or state.get("last_sequence") is None:
-        return None, None, None
+        return None
+    return completed_step(state.get("completed_step"))
+
+
+def portfolio_state(state, width):
     bits = state.get("potential_bits")
     if bits is not None and not valid_potentials(bits, width, binary32):
         raise ValueError(f"expected {width} finite binary32 bit patterns")
     spikes = spike_bitmap(state.get("spikes"), width)
-    return completed_step(state.get("completed_step")), spikes, bits
+    return spikes, bits
 
 
 def valid_pointer_samples(samples):
@@ -217,9 +223,9 @@ def same_operations(expected, observed):
     return all(same_operation(left, right) for left, right in zip(expected, observed, strict=True))
 
 
-def first_difference(step, expected, observed):
-    tick, word, potentials = expected
-    _, actual_word, values = observed
+def first_difference(step, tick, expected, observed):
+    word, potentials = expected
+    actual_word, values = observed
     if actual_word is not None and word != actual_word:
         return {"step": step, "tick": tick, "field": "spike_word",
                 "expected": hex(word), "observed": hex(actual_word)}
@@ -251,32 +257,32 @@ def comparison_report(aligned, first, missing, status="match"):
     }
 
 
-def compare_rows(expected, observed, decode):
+def compare_rows(expected, observed, read_tick, read_state):
     missing = []
     first = None
     aligned = 0
     for step, row in expected.items():
-        reference_state = decode(row)
-        tick = reference_state[0]
+        tick = read_tick(row)
+        sample = observed.get(step, {})
         try:
-            state = decode(observed.get(step, {}))
+            actual_tick = read_tick(sample)
+            if actual_tick is None:
+                missing.append({"step": step, "field": "sample"})
+                continue
+            if actual_tick != tick:
+                report = comparison_report(aligned, first, missing, "unaligned")
+                return dict(report, step=step, expected=tick, observed=actual_tick)
+            state = read_state(sample)
         except ValueError as exc:
             if first is None:
                 raise
             report = comparison_report(aligned, first, missing)
             report["invalid_sample"] = {"step": step, "reason": str(exc)}
             return report
-        actual_tick, actual_word, values = state
-        if actual_tick is None:
-            missing.append({"step": step, "field": "sample"})
-            continue
-        if actual_tick != tick:
-            report = comparison_report(aligned, first, missing, "unaligned")
-            return dict(report, step=step, expected=tick, observed=actual_tick)
         aligned += 1
-        missing.extend(unobserved_fields(step, actual_word, values))
+        missing.extend(unobserved_fields(step, *state))
         if first is None:
-            first = first_difference(step, reference_state, state)
+            first = first_difference(step, tick, read_state(row), state)
     return comparison_report(aligned, first, missing)
 
 
@@ -288,7 +294,7 @@ def compare_supervisor(golden, candidate):
     observed = dict(supervisor_rows(candidate))
     if not same_stimuli(golden, candidate["steps"]):
         return {"status": "unsupported", "reason": "different stimulus words"}
-    return compare_rows(dict(supervisor_rows(golden)), observed, supervisor_state)
+    return compare_rows(dict(supervisor_rows(golden)), observed, supervisor_tick, supervisor_state)
 
 
 def compare(profile, candidate):
@@ -305,7 +311,8 @@ def compare(profile, candidate):
         return {"status": "unsupported", "reason": "different adapter, seed or input sequence"}
     width = 48 if profile == "v7" else 64
     return compare_rows(
-        portfolio_rows(golden), portfolio_rows(candidate), partial(portfolio_state, width=width)
+        portfolio_rows(golden), portfolio_rows(candidate),
+        portfolio_tick, partial(portfolio_state, width=width),
     )
 
 

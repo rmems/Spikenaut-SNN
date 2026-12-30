@@ -50,11 +50,33 @@ class TraceComparisonTests(unittest.TestCase):
 
     def test_alignment_precedes_state(self):
         row = self.golden["steps"][6]
-        row.update(consumed_tick=46, spike_word=1)
+        row.update(consumed_tick=46, spike_word=1, potentials_raw=[])
         report = self.compare()
         self.assertEqual(report["status"], "unaligned")
-        self.assertEqual(report["step"], 6)
+        self.assertEqual((report["step"], report["expected"], report["observed"]), (6, 48, 46))
+        self.assertEqual(report["aligned_samples"], 6)
         self.assertIsNone(report["first_divergence"])
+        row["consumed_tick"] = None
+        report = self.compare()
+        self.assertEqual(report["status"], "unobserved")
+        self.assertEqual(report["unobserved"], [{"step": 6, "field": "sample"}])
+        self.assertEqual(report["aligned_samples"], 15)
+
+    def test_portfolio_alignment_precedes_state(self):
+        for profile in ("v7", "v8"):
+            with self.subTest(profile=profile):
+                trace = traces.reference(profile)
+                states = [op["expected"] for op in trace["operations"] if op["op"] == "step"]
+                states[6].update(completed_step="5", potential_bits=[], spikes=[-1])
+                report = traces.compare(profile, trace)
+                self.assertEqual(report["status"], "unaligned")
+                self.assertEqual((report["expected"], report["observed"]), (7, 5))
+                self.assertEqual(report["aligned_samples"], 6)
+                del states[6]["completed_step"]
+                report = traces.compare(profile, trace)
+                self.assertEqual(report["status"], "unobserved")
+                self.assertEqual(report["unobserved"], [{"step": 6, "field": "sample"}])
+                self.assertEqual(report["aligned_samples"], 17)
 
     def test_host_tick_never_substitutes_for_fabric_tick(self):
         row = self.golden["steps"][5]
@@ -95,10 +117,11 @@ class TraceComparisonTests(unittest.TestCase):
 
     def test_late_clock_drift_preserves_earlier_aligned_mismatch(self):
         self.golden["steps"][1]["spike_word"] ^= 1
-        self.golden["steps"][6]["consumed_tick"] -= 2
+        self.golden["steps"][6].update(consumed_tick=46, potentials_raw=[])
         report = self.compare()
         self.assertEqual(report["status"], "mismatch")
         self.assertEqual(report["first_divergence"]["tick"], 11)
+        self.assertEqual((report["expected"], report["observed"]), (48, 46))
         self.assertEqual(report["aligned_samples"], 6)
 
     def assert_late_invalid_sample(self, profile, trace, tick, step, reason):
