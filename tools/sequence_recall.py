@@ -6,8 +6,8 @@ import sys
 from dataclasses import dataclass
 from itertools import product
 
-# Freeze the original seeded distractor draws by gap across Python versions.
-NOISE = {
+# The frozen draw sets presentation order only. Always include its complement.
+FIRST_DISTRACTOR = {
     11: {0: "y", 1: "y", 2: "y", 3: "x", 5: "x", 7: "y"},
     29: {0: "x", 1: "y", 2: "y", 3: "x", 5: "y", 7: "y"},
 }
@@ -24,7 +24,8 @@ ARMS = (
 
 
 # Immediate queries are a separate reference, outside the interference comparison.
-CONDITIONS = (("immediate", 0), *product(("silent", "distractor"), DELAYS))
+MARKERS = {"overwrite": "AB", "neutral": "N"}
+CONDITIONS = (("immediate", 0), *product(("silent", "x", "y"), DELAYS))
 
 
 @dataclass(frozen=True)
@@ -36,16 +37,17 @@ class Episode:
     target: int
 
 
-def episodes(seed, gaps):
-    """Each spacing family stays in one split. Pair members share all nuisance events."""
-    noise = NOISE[seed]
-    for gap, final, (condition, delay) in product(gaps, "AB", CONDITIONS):
-        slot = {"immediate": "", "silent": ".", "distractor": noise[gap]}[condition]
-        suffix = final + slot + "." * delay + "Q"
-        for target, (first, second) in enumerate(("AB", "BA")):
-            yield Episode(
-                gap, delay, condition, first + "." * gap + second + suffix, target
-            )
+def episodes(seed, gaps, marker):
+    """Cross both distractors with every pair, retaining the split by spacing."""
+    for gap, final in product(gaps, MARKERS[marker]):
+        first = FIRST_DISTRACTOR[seed][gap]
+        other = "y" if first == "x" else "x"
+        slots = (("immediate", 0), *product(("silent", first, other), DELAYS))
+        for condition, delay in slots:
+            slot = {"immediate": "", "silent": "."}.get(condition, condition)
+            suffix = final + slot + "." * delay + "Q"
+            for target, (a, b) in enumerate(("AB", "BA")):
+                yield Episode(gap, delay, condition, a + "." * gap + b + suffix, target)
 
 
 def lif(events, recurrent, reset):
@@ -139,6 +141,7 @@ def report(writer):
     writer.writerow(
         (
             "seed",
+            "marker",
             "delay",
             "condition",
             "arm",
@@ -151,9 +154,9 @@ def report(writer):
             "spikes_per_cell_tick",
         )
     )
-    for seed in NOISE:
-        train = list(episodes(seed, SPLITS["train"]))
-        test = list(episodes(seed, SPLITS["test"]))
+    for seed, marker in product(FIRST_DISTRACTOR, MARKERS):
+        train = list(episodes(seed, SPLITS["train"], marker))
+        test = list(episodes(seed, SPLITS["test"], marker))
         for arm in ARMS:
             weights = fit(arm, train)
             for condition, delay in CONDITIONS:
@@ -164,6 +167,7 @@ def report(writer):
                     writer.writerow(
                         (
                             seed,
+                            marker,
                             delay,
                             condition,
                             arm,
@@ -182,13 +186,22 @@ def main(argv=None):
     writer = csv.writer(sys.stdout, lineterminator="\n")
     if args.fixture:
         writer.writerow(
-            ("seed", "split", "gap", "delay", "condition", "events", "target")
+            ("seed", "marker", "split", "gap", "delay", "condition", "events", "target")
         )
-        for seed in NOISE:
+        for seed, marker in product(FIRST_DISTRACTOR, MARKERS):
             for split, gaps in SPLITS.items():
-                for e in episodes(seed, gaps):
+                for e in episodes(seed, gaps, marker):
                     writer.writerow(
-                        (seed, split, e.gap, e.delay, e.condition, e.events, e.target)
+                        (
+                            seed,
+                            marker,
+                            split,
+                            e.gap,
+                            e.delay,
+                            e.condition,
+                            e.events,
+                            e.target,
+                        )
                     )
     else:
         report(writer)
