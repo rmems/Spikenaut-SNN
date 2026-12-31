@@ -135,6 +135,7 @@ _K_UNSET = object()  # distinguishes "--k none" from an omitted --k
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="replay_frozen",
+        epilog="For opt-in CPU width experiments run replay_frozen research --help.",
         description=__doc__.split("\n\n", 1)[0],
     )
     _add_input_args(parser)
@@ -265,6 +266,15 @@ def _write_artifacts(
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["research"]:
+        # A separate schema and parser keep experimental widths out of
+        # the attested bank loader and reject conflicting hardware knobs.
+        if __package__:
+            from .width_replay import main as research_main
+        else:
+            from width_replay import main as research_main
+        return research_main(argv[1:])
     args = _build_parser().parse_args(argv)
     bank_manifest = (
         args.bank_manifest

@@ -212,6 +212,11 @@ jobs:
           python3 tools/replay_frozen.py
           python3 -m tools.replay_frozen
           python3 -m unittest tests.test_replay_frozen -v
+          python3 -m unittest tests.test_width_replay -v
+          root=$(mktemp -d "$RUNNER_TEMP/width.XXXXXXXX")
+          python3 -m tools.replay_frozen research --width 64 --seed 11 --out-dir "$root/module"
+          python3 tools/replay_frozen.py research --model "$root/module/model.json" --out-dir "$root/script"
+          diff -r "$root/module" "$root/script"
 
       # Recurrence comparison (GH #3 / exp-026). Steps the feed-forward bank
       # and the I->E lateral-inhibition variant on the committed synthetic
