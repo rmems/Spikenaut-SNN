@@ -397,6 +397,21 @@ claim `src/` executes spikes, and it is not a Hamming pass/fail gate — the
 tolerance is deferred to [#20](https://github.com/rmems/Spikenaut-SNN/issues/20). Protocol:
 `tools/HAMMING_PROTOCOL.md`.
 
+### Optional 64-neuron CPU replay (RM-2950)
+
+Run the generated hidden population on the bundled synthetic telemetry or
+supply a v3 file with `--jsonl`. Choose a fresh output directory.
+
+```bash
+python3 -m tools.replay_frozen research --width 64 --out-dir replay_out/width64
+python3 -m tools.replay_frozen research --sweep --out-dir replay_out/width-study
+```
+
+The [16/32/48/64 comparison](docs/width-study.md) uses fixed generated
+hidden weights and synthetic ridge readouts. Persistence beat every width
+on this fixture. These are observation-only diagnostics. The default replay,
+Rust crate, Q8.8 bank and FPGA contract stay at 16 neurons.
+
 ### Frozen model-bank replay (RM-1692)
 
 `tools/replay_frozen.py` is the offline shadow-replay command. One run

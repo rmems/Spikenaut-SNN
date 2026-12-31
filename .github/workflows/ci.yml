@@ -212,6 +212,7 @@ jobs:
           python3 tools/replay_frozen.py
           python3 -m tools.replay_frozen
           python3 -m unittest tests.test_replay_frozen -v
+          python3 -m unittest tests.test_width_replay -v
 
       # Recurrence comparison (GH #3 / exp-026). Steps the feed-forward bank
       # and the I->E lateral-inhibition variant on the committed synthetic
