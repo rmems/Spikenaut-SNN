@@ -2,9 +2,11 @@
 """Offline regression tests for the opt-in replay and width comparison."""
 
 import contextlib
+import errno
 import hashlib
 import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -193,9 +195,63 @@ class WidthReplayTests(unittest.TestCase):
             self.cli(out, "research", "--width", "64", expected=2)
         self.assertEqual(list(out.iterdir()), [])
 
+    def test_empty_destination_arrives_at_rename(self):
+        out = self.root / "late"
+        rename = width_replay._rename_new
+        before = None
+
+        def race(bundle, dest):
+            nonlocal before
+            self.assertEqual((bundle / "trace.jsonl").read_bytes(), b"ready")
+            dest.mkdir()
+            before = dest.stat()
+            rename(bundle, dest)
+
+        with patch.object(width_replay, "_rename_new", race), self.assertRaises(FileExistsError):
+            width_replay.publish(out, {"trace.jsonl": b"ready"})
+        self.assertTrue(os.path.samestat(before, out.stat()))
+        self.assertEqual(list(out.iterdir()), [])
+        self.assertEqual(list(self.root.iterdir()), [out])
+
+    def test_publish_preserves_file_and_nonempty_directory(self):
+        folder = self.root / "existing"
+        folder.mkdir()
+        marker = folder / "trace.jsonl"
+        marker.write_bytes(b"original")
+        for dest in (folder, marker):
+            with self.subTest(dest=dest), self.assertRaises(FileExistsError):
+                width_replay.publish(dest, {"trace.jsonl": b"replacement"})
+        self.assertEqual(marker.read_bytes(), b"original")
+        self.assertEqual(list(folder.iterdir()), [marker])
+        self.assertEqual(list(self.root.iterdir()), [folder])
+
+    @unittest.skipUnless(os.name == "posix", "POSIX symlink collision")
+    def test_publish_preserves_dangling_link(self):
+        link = self.root / "link"
+        link.symlink_to(self.root / "missing")
+        with self.assertRaises(FileExistsError):
+            width_replay.publish(link, {"trace.jsonl": b"new"})
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(list(self.root.iterdir()), [link])
+
+    def test_missing_exclusive_rename_fails_closed(self):
+        with (patch.object(width_replay.sys, "platform", "linux"),
+              patch("ctypes.CDLL", return_value=object()),
+              self.assertRaises(OSError) as failure):
+            width_replay.publish(self.root / "out", {"trace.jsonl": b"new"})
+        self.assertEqual(failure.exception.errno, errno.ENOTSUP)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_filesystem_rejecting_exclusive_rename_fails_closed(self):
+        with (patch.object(width_replay.sys, "platform", "linux"),
+              patch.object(width_replay, "_exclusive_rename_call", return_value=errno.EINVAL),
+              self.assertRaisesRegex(OSError, "exclusive directory rename unavailable")):
+            width_replay.publish(self.root / "out", {"trace.jsonl": b"new"})
+        self.assertEqual(list(self.root.iterdir()), [])
+
     def test_sweep_rename_failure_and_existing_directory(self):
         with patch.object(study, "sweep", return_value={"test": True}):
-            with patch.object(Path, "rename", side_effect=OSError("rename failed")):
+            with patch.object(width_replay, "_rename_new", side_effect=OSError("rename failed")):
                 self.cli("study", "research", "--sweep", expected=2)
             self.assertEqual(list(self.root.iterdir()), [])
             out = self.cli("study", "research", "--sweep")

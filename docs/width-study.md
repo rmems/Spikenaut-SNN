@@ -40,6 +40,14 @@ validation search, winner selection, website profiles or hardware estimates.
 Use CPython 3.15 and the standard library from the repository root.
 The existing replay command requires the explicit `research` subcommand
 for this path. Use new output directories outside `dataset/`.
+Replay and sweep stage complete bundles beside their destination. Publication
+requires Windows rename, Linux `renameat2(RENAME_NOREPLACE)` or macOS
+`renamex_np(RENAME_EXCL)`. On Unix the Python standard library's `ctypes`
+module and native filesystem support are required. If exclusive rename is
+unavailable or a competing writer claims the name, the command fails and
+cleans up its staging area. It never retries with ordinary POSIX rename.
+Under WSL, use a Linux filesystem for output (for example, a new directory
+under `$HOME`) if a mounted Windows drive rejects the exclusive operation.
 
 ```bash
 python -m tools.replay_frozen research --width 64 --seed 11 --out-dir replay_out/width64

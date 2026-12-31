@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import json
+import os
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -88,6 +90,51 @@ def output_directory(path):
     return out
 
 
+def _exclusive_rename_call(source, target):
+    """Bind the platform ABI. Never fall back to ordinary POSIX rename."""
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        path = ctypes.c_char_p
+        if sys.platform == "linux":
+            rename = libc.renameat2
+            rename.argtypes = [ctypes.c_int, path, ctypes.c_int, path, ctypes.c_uint]
+            # Linux fcntl.h: AT_FDCWD = -100, RENAME_NOREPLACE = 1.
+            args = (-100, source, -100, target, 1)
+        elif sys.platform == "darwin":
+            rename = libc.renamex_np
+            rename.argtypes = [path, path, ctypes.c_uint]
+            # Darwin stdio.h: RENAME_EXCL = 0x4.
+            args = (source, target, 0x4)
+        else:
+            return errno.ENOTSUP
+    except (ImportError, AttributeError):
+        return errno.ENOTSUP
+
+    rename.restype = ctypes.c_int
+    if rename(*args) != 0:
+        return ctypes.get_errno() or errno.EIO
+    return 0
+
+
+def _rename_new(bundle, out):
+    """Atomically publish a directory without replacing even an empty directory."""
+    if sys.platform == "win32":
+        # Windows rename (unlike replace) already rejects an existing target.
+        bundle.rename(out)
+        return
+
+    # A separate existence check cannot close the POSIX rename race.
+    source, target = os.fsencode(bundle), os.fsencode(out)
+    if b"\0" in source or b"\0" in target:
+        raise ValueError("embedded null byte in rename path")
+    error = _exclusive_rename_call(source, target)
+    if error in (errno.EINVAL, errno.ENOSYS, errno.ENOTSUP):
+        raise OSError(error, "exclusive directory rename unavailable here", out)
+    if error:
+        raise OSError(error, os.strerror(error), out)
+
+
 def publish(out, files):
     """Stage on the same filesystem so only a complete bundle becomes visible."""
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -98,10 +145,7 @@ def publish(out, files):
             with (bundle / name).open("xb") as output:
                 if output.write(payload) != len(payload):
                     raise OSError(f"incomplete write: {name}")
-        # POSIX rename can replace an empty directory. Refuse late arrivals too.
-        if out.exists(follow_symlinks=False):
-            raise FileExistsError(f"output already exists: {out}")
-        bundle.rename(out)
+        _rename_new(bundle, out)
 
 
 def parse_args(argv):
