@@ -36,6 +36,7 @@ def synthetic(episodes):
     """Hand-specified changing loads. No clock, device access or measured data."""
     records = []
     for episode in episodes:
+        # Fixed simulation stream for paired comparisons. No secrets involved.
         rng = random.Random(115000 + episode)
         heat = rng.uniform(0.2, 0.8)
         for tick in range(TICKS):
@@ -82,6 +83,8 @@ def stream_digest(samples):
 
 
 def activity(masks):
+    if not masks or not masks[0]:
+        raise ValueError("activity requires nonempty spike masks")
     return {
         "active_units": sum(map(any, zip(*masks, strict=True))),
         "distinct_masks": len(set(map(tuple, masks))),
@@ -91,10 +94,14 @@ def activity(masks):
 
 def score(test, outputs):
     """Equal weight per episode, mean absolute error over all three heads."""
+    if not test:
+        raise ValueError("score requires at least one session")
     if len(test) != len(outputs):
         raise ValueError("prediction count mismatch")
     sessions = {}
     for s in session_spans(test):
+        if s.stop - s.start < 2:
+            raise ValueError(f"session {s.session} requires at least two ticks to score")
         errors = []
         for i in range(s.start, s.stop - 1):
             target = readout_target(test[i+1].stim)
@@ -137,27 +144,29 @@ def controls(entry, train, test):
     }
 
 
+def width_results(width, train, test):
+    runs = []
+    for seed in SEEDS:
+        bank = wm.generate(width, seed)
+        model = checkpoint(bank, train, list(bank.spikes(train)))
+        masks = list(bank.spikes(test))
+        predictions = [wm.predict(model["next_tick"], row) for row in masks]
+        runs.append({"seed": seed, "checkpoint_sha256": sha256_bytes(canonical(model)),
+                     **activity(masks), **score(test, predictions)})
+    errors = [r["mae"] for r in runs]
+    return {
+        "mean_mae": statistics.mean(errors), "sample_sd": statistics.stdev(errors),
+        "hidden_weights": wm.N_LIVE * width, "state_scalars": width,
+        "coefficients_per_head": 3 * (width + 1), "hardware": None, "runs": runs,
+    }
+
+
 def sweep(entry):
     train = synthetic(range(24))
     test = synthetic(range(170, 178))
     if {s.episode_id for s in train} & {s.episode_id for s in test}:
         raise ValueError("fit and held-out sessions overlap")
-    results = {}
-    for width in wm.WIDTHS:
-        runs = []
-        for seed in SEEDS:
-            bank = wm.generate(width, seed)
-            model = checkpoint(bank, train, list(bank.spikes(train)))
-            masks = list(bank.spikes(test))
-            predictions = [wm.predict(model["next_tick"], row) for row in masks]
-            runs.append({"seed": seed, "checkpoint_sha256": sha256_bytes(canonical(model)),
-                         **activity(masks), **score(test, predictions)})
-        errors = [r["mae"] for r in runs]
-        results[str(width)] = {
-            "mean_mae": statistics.mean(errors), "sample_sd": statistics.stdev(errors),
-            "hidden_weights": wm.N_LIVE * width, "state_scalars": width,
-            "coefficients_per_head": 3 * (width + 1), "hardware": None, "runs": runs,
-        }
+    results = {str(w): width_results(w, train, test) for w in wm.WIDTHS}
     return {
         "schema": "spikenaut.width.study.v1", "evidence": "synthetic CPU only",
         "train_sessions": [s.session for s in session_spans(train)],

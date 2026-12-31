@@ -8,8 +8,9 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from tools import width_model as wm, width_study as study
+from tools import width_model as wm, width_study as study, width_replay
 from tools.hamming_lif import LifBank, keep_lif_step
 from tools.replay_frozen import main
 
@@ -71,13 +72,28 @@ class PopulationTests(unittest.TestCase):
             indices = study.pairs(samples) if offset else range(len(samples))
             targets = [study.readout_target(samples[i+offset].stim) for i in indices]
             predictions = [wm.predict(model[head], rows[i]) for i in indices]
-            for c, coeff in enumerate(model[head]):
-                residual = [y[c]-t[c] for y, t in zip(predictions, targets, strict=True)]
-                self.assertAlmostEqual(sum(residual), 0)
-                for j, weight in enumerate(coeff[1:]):
-                    gradient = sum(err for i, err in zip(indices, residual, strict=True)
-                                   if rows[i][j])
-                    self.assertAlmostEqual(gradient + len(indices)*wm.RIDGE*weight, 0)
+            self.assert_stationary(model[head], rows, indices, targets, predictions)
+
+    def assert_stationary(self, head, rows, indices, targets, predictions):
+        for c, coeff in enumerate(head):
+            residual = [y[c]-t[c] for y, t in zip(predictions, targets, strict=True)]
+            self.assertAlmostEqual(sum(residual), 0)
+            for j, weight in enumerate(coeff[1:]):
+                gradient = sum(err for i, err in zip(indices, residual, strict=True)
+                               if rows[i][j])
+                self.assertAlmostEqual(gradient + len(indices)*wm.RIDGE*weight, 0)
+
+    def test_invalid_study_inputs(self):
+        for masks in ([], [[]], [[True], []]):
+            with self.subTest(masks=masks), self.assertRaises(ValueError):
+                study.activity(masks)
+        with self.assertRaisesRegex(ValueError, "at least one session"):
+            study.score([], [])
+        samples = study.synthetic([0, 1])[:17]
+        with self.assertRaisesRegex(ValueError, "gpu-000001.*two ticks"):
+            study.score(samples, [[0.0] * 3] * len(samples))
+        with self.assertRaisesRegex(ValueError, "prediction count"):
+            study.score(samples, [])
 
     def test_history_and_prediction_boundary(self):
         samples = study.synthetic([0, 170])
@@ -112,9 +128,90 @@ class WidthReplayTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(trace).hexdigest(),
                          "9f7b7144165350514a3351e607178e33b44542437cf4171a8b2bbc678a028bb4")
 
+    def test_model_requires_regular_file_and_integer_metadata(self):
+        with patch.object(Path, "read_bytes", side_effect=AssertionError("unexpected read")):
+            with self.assertRaisesRegex(ValueError, "regular file"):
+                width_replay.build(None, None, self.root)
+        self.cli("directory", "research", "--model", str(self.root), expected=2)
+        model = self.root / "bad.json"
+        for doc in ({"seed": 11}, {"width": 64}, {}):
+            model.write_bytes(study.canonical(doc))
+            with self.assertRaisesRegex(ValueError, "both width and seed"):
+                width_replay.build(None, None, model)
+        for width, seed in ((True, 11), (64, False), (64, None), (64.0, 11), (64, "11")):
+            model.write_bytes(study.canonical({"width": width, "seed": seed}))
+            self.cli("bad", "research", "--model", str(model), expected=2)
+        self.assertFalse((self.root / "bad").exists())
+
+    def test_resolved_destination_used_for_writes(self):
+        dataset = self.root / "dataset"
+        path = dataset / "missing" / ".." / ".." / "outside"
+        with (patch.object(width_replay, "shipped_manifest_path",
+                           return_value=dataset / "bank" / "manifest.json"),
+              patch.object(width_replay, "replay_files", return_value={"trace.jsonl": b"ok"}),
+              patch.object(width_replay, "publish", wraps=width_replay.publish) as publish):
+            self.cli(dataset / "reject", "research", "--width", "64", expected=2)
+            self.cli(path, "research", "--width", "64")
+            publish.assert_called_once_with((self.root / "outside").resolve(), {"trace.jsonl": b"ok"})
+        self.assertFalse(dataset.exists())
+        self.assertEqual((self.root / "outside" / "trace.jsonl").read_bytes(), b"ok")
+
+    def test_partial_write_is_retryable(self):
+        files = {"model.json": b"one", "trace.jsonl": b"two", "manifest.json": b"three"}
+        original = Path.open
+        for name in files:
+            def fail(path, *args, **kwargs):
+                if path.name == name:
+                    raise OSError("simulated disk full")
+                return original(path, *args, **kwargs)
+
+            with self.subTest(name=name), patch.object(width_replay, "replay_files", return_value=files):
+                root = self.root / name
+                dest = root / "new"
+                with patch.object(Path, "open", fail):
+                    self.cli(dest, "research", "--width", "64", expected=2)
+                self.assertEqual(list(root.iterdir()), [])
+                self.cli(dest, "research", "--width", "64")
+                self.assertEqual({f.name: f.read_bytes() for f in dest.iterdir()}, files)
+
+    def test_short_write_never_publishes(self):
+        dest = self.root / "short"
+        with patch.object(Path, "open") as mock_open:
+            mock_open.return_value.__enter__.return_value.write.return_value = 1
+            with self.assertRaisesRegex(OSError, "incomplete write"):
+                width_replay.publish(dest, {"trace.jsonl": b"abc"})
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_destination_created_during_replay_is_preserved(self):
+        out = self.root / "concurrent"
+
+        def concurrent_writer(args):
+            out.mkdir()
+            return {"trace.jsonl": b"results"}
+
+        with patch.object(width_replay, "replay_files", concurrent_writer):
+            self.cli(out, "research", "--width", "64", expected=2)
+        self.assertEqual(list(out.iterdir()), [])
+
+    def test_sweep_rename_failure_and_existing_directory(self):
+        with patch.object(study, "sweep", return_value={"test": True}):
+            with patch.object(Path, "rename", side_effect=OSError("rename failed")):
+                self.cli("study", "research", "--sweep", expected=2)
+            self.assertEqual(list(self.root.iterdir()), [])
+            out = self.cli("study", "research", "--sweep")
+            self.assertTrue((out / "comparison.json").is_file())
+            empty = self.root / "empty"
+            empty.mkdir()
+            self.cli(empty, "research", "--sweep", expected=2)
+            self.assertEqual(list(empty.iterdir()), [])
+
     def test_reload_and_tamper(self):
         out = self.cli("first", "research", "--width", "64")
         model = out/"model.json"
+        self.assertEqual(hashlib.sha256(model.read_bytes()).hexdigest(),
+                         "2cf313391082b53972599c3fd70b21f86ff4f4e5375d882ba9ddd5be551a0680")
+        self.assertEqual(hashlib.sha256((out/"trace.jsonl").read_bytes()).hexdigest(),
+                         "d940b9e39de809c9b647b4a9fad6d3c69cfad47af4529b6d840b607fe54b3367")
         copy = self.cli("second", "research", "--model", str(model))
         for name in ("manifest.json", "model.json", "trace.jsonl"):
             self.assertEqual((out/name).read_bytes(), (copy/name).read_bytes())

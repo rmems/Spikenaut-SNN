@@ -40,13 +40,16 @@ class Population:
     def width(self):
         return len(self.weights)
 
-    def step(self, voltage, stim):
-        """Advance caller-owned state. Unused axons cannot become extra inputs."""
+    def _validate_inputs(self, voltage, stim):
         if len(voltage) != self.width or not all(map(math.isfinite, voltage)):
             raise ValueError("invalid membrane vector")
         if (len(stim) != N_INPUTS or any(stim[N_LIVE:])
                 or not all(0 <= x <= 1 for x in stim[:N_LIVE])):
             raise ValueError("expected five normalized sensors and eleven zeros")
+
+    def step(self, voltage, stim):
+        """Advance caller-owned state. Unused axons cannot become extra inputs."""
+        self._validate_inputs(voltage, stim)
         k = self.width // 4
         n_exc = self.width - k
         for i, row in enumerate(self.weights):
@@ -75,18 +78,42 @@ class Population:
             yield self.step(voltage, sample.stim)
 
 
+def _integer(value):
+    # JSON booleans are not valid integer parameters even though bool subclasses int.
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def generate(width, seed):
     """Independent streams so increasing either subpopulation preserves its prefix."""
-    if type(width) is not int or width not in WIDTHS:
+    if not _integer(width) or width not in WIDTHS:
         raise ValueError(f"width must be one of {WIDTHS}")
-    if type(seed) is not int or not 0 <= seed < 2**32:
+    if not _integer(seed) or not 0 <= seed < 2**32:
         raise ValueError("expected unsigned 32-bit seed")
     weights = []
     for stream, count in enumerate((3 * width // 4, width // 4)):
+        # Seeded for reproducible simulation only.
         rng = random.Random(2 * seed + stream)
         for _ in range(count):
             weights.append(tuple(f32(1.4 * rng.random() - 0.6) for _ in range(N_LIVE)))
     return Population(seed, tuple(weights))
+
+
+def _zeros(rows, columns):
+    return [[0.0] * columns for _ in range(rows)]
+
+
+def _active_features(x, y, size):
+    if len(x) + 1 != size or len(y) != 3 or not all(map(math.isfinite, (*x, *y))):
+        raise ValueError("invalid fit row")
+    return [(0, 1.0)] + [(j, v) for j, v in enumerate(x, 1) if v]
+
+
+def _accumulate(gram, rhs, active, y):
+    for i, a in active:
+        for j, b in active:
+            gram[i][j] += a * b
+        for c, t in enumerate(y):
+            rhs[c][i] += a * t
 
 
 def fit_head(features, targets):
@@ -94,17 +121,10 @@ def fit_head(features, targets):
     if not features or len(features) != len(targets):
         raise ValueError("expected aligned nonempty fit inputs")
     size = len(features[0]) + 1
-    gram = [[0.0] * size for _ in range(size)]
-    rhs = [[0.0] * size for _ in range(3)]
+    gram = _zeros(size, size)
+    rhs = _zeros(3, size)
     for x, y in zip(features, targets, strict=True):
-        if len(x) + 1 != size or len(y) != 3 or not all(map(math.isfinite, (*x, *y))):
-            raise ValueError("invalid fit row")
-        active = [(0, 1.0)] + [(j, v) for j, v in enumerate(x, 1) if v]
-        for i, a in active:
-            for j, b in active:
-                gram[i][j] += a * b
-            for c, t in enumerate(y):
-                rhs[c][i] += a * t
+        _accumulate(gram, rhs, _active_features(x, y, size), y)
     for i in range(1, size):
         gram[i][i] += RIDGE * len(features)
     return [solve_dense(gram, column) for column in rhs]

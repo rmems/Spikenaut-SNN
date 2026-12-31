@@ -7,6 +7,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 if __package__:
     from . import width_model as wm, width_study as study
@@ -28,11 +29,15 @@ else:
 def build(width, seed, path):
     """Accept only exact reproductions of a generated v1 research model."""
     if path is not None:
+        if not path.is_file():
+            raise ValueError("--model must be a regular file")
         payload = path.read_bytes()
         doc = json.loads(payload)
         if not isinstance(doc, dict):
             raise ValueError("expected a generated model object")
-        width, seed = doc.get("width"), doc.get("seed")
+        if "width" not in doc or "seed" not in doc:
+            raise ValueError("--model requires both width and seed")
+        width, seed = doc["width"], doc["seed"]
     bank = wm.generate(width, seed)
     train = study.synthetic(range(24))
     model = study.checkpoint(bank, train, list(bank.spikes(train)))
@@ -71,7 +76,35 @@ def replay_files(args):
             "manifest.json": study.canonical(manifest)}
 
 
-def main(argv=None):
+def output_directory(path):
+    """Use the checked destination for every filesystem mutation."""
+    if path.is_symlink():
+        raise ValueError("expected a new output directory, not a symbolic link")
+    out = path.resolve()
+    if out.is_relative_to(shipped_manifest_path().resolve().parents[1]):
+        raise ValueError("research outputs must stay outside dataset/")
+    if out.exists():
+        raise FileExistsError(f"output already exists: {out}")
+    return out
+
+
+def publish(out, files):
+    """Stage on the same filesystem so only a complete bundle becomes visible."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=out.parent, prefix=".width-") as temp:
+        bundle = Path(temp) / "bundle"
+        bundle.mkdir()
+        for name, payload in files.items():
+            with (bundle / name).open("xb") as output:
+                if output.write(payload) != len(payload):
+                    raise OSError(f"incomplete write: {name}")
+        # POSIX rename can replace an empty directory. Refuse late arrivals too.
+        if out.exists(follow_symlinks=False):
+            raise FileExistsError(f"output already exists: {out}")
+        bundle.rename(out)
+
+
+def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--width", type=int, choices=wm.WIDTHS)
@@ -87,10 +120,13 @@ def main(argv=None):
         parser.error("the sweep uses only its fixed synthetic split")
     if args.seed is None:
         args.seed = study.SEEDS[0]
+    return args
+
+
+def main(argv=None):
+    args = parse_args(argv)
     try:
-        dataset = shipped_manifest_path().resolve().parents[1]
-        if args.out_dir.resolve().is_relative_to(dataset):
-            raise ValueError("research outputs must stay outside dataset/")
+        out = output_directory(args.out_dir)
         if args.sweep:
             entry = select_entry(load_model_bank(shipped_manifest_path()), "merged_v2")
             comparison = study.sweep(entry)
@@ -98,14 +134,11 @@ def main(argv=None):
             files = {"comparison.json": study.canonical(comparison)}
         else:
             files = replay_files(args)
-        args.out_dir.mkdir(parents=True, exist_ok=False)
-        for name, payload in files.items():
-            with (args.out_dir / name).open("xb") as output:
-                output.write(payload)
+        publish(out, files)
     except (ValueError, OSError, RecursionError, ParseError, BankError, DecisionError) as exc:
         print(f"width_replay: {exc}", file=sys.stderr)
         return 2
-    print(f"Observation only: wrote {', '.join(files)} to {args.out_dir}")
+    print(f"Observation only: wrote {', '.join(files)} to {out}")
     return 0
 
 
