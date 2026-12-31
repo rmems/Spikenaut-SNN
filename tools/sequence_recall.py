@@ -2,36 +2,49 @@
 
 import argparse
 import csv
-import random
 import sys
 from dataclasses import dataclass
 from itertools import product
 
-SEEDS = (11, 29)
+# Freeze the original seeded distractor draws by gap across Python versions.
+NOISE = {
+    11: {0: "y", 1: "y", 2: "y", 3: "x", 5: "x", 7: "y"},
+    29: {0: "x", 1: "y", 2: "y", 3: "x", 5: "y", 7: "y"},
+}
 SPLITS = {"train": (0, 2), "test": (1, 3, 5, 7)}
 DELAYS = (0, 2, 8)
-ARMS = ("chance", "last_input", "history_linear", "feedforward_lif", "recurrent_lif")
+ARMS = (
+    "chance",
+    "last_input",
+    "last_cue",
+    "history_linear",
+    "feedforward_lif",
+    "recurrent_lif",
+)
+
+
+# Immediate queries are a separate reference, outside the interference comparison.
+CONDITIONS = (("immediate", 0), *product(("silent", "distractor"), DELAYS))
 
 
 @dataclass(frozen=True)
 class Episode:
     gap: int
     delay: int
-    distractors: int
+    condition: str
     events: str
     target: int
 
 
 def episodes(seed, gaps):
     """Each spacing family stays in one split. Pair members share all nuisance events."""
-    rng = random.Random(seed)
-    noise = {gap: rng.choice("xy") for gap in sorted(set().union(*SPLITS.values()))}
-    for gap, delay, count in product(gaps, DELAYS, (0, 1)):
-        interference = noise[gap] * count
-        suffix = interference + "." * delay + "Q"
+    noise = NOISE[seed]
+    for gap, final, (condition, delay) in product(gaps, "AB", CONDITIONS):
+        slot = {"immediate": "", "silent": ".", "distractor": noise[gap]}[condition]
+        suffix = final + slot + "." * delay + "Q"
         for target, (first, second) in enumerate(("AB", "BA")):
             yield Episode(
-                gap, delay, count, first + "." * gap + second + suffix, target
+                gap, delay, condition, first + "." * gap + second + suffix, target
             )
 
 
@@ -59,22 +72,26 @@ def lif(events, recurrent, reset):
     return spikes, total, 4 * len(events)
 
 
+def cue_features(arm, events):
+    cues = "".join(e for e in events if e in "AB")
+    if arm == "last_cue":
+        return [int(cues[-1:] == c) for c in "AB"] + [0, 0]
+    return [int(cues[i : i + 1] == c) for i in (0, 1) for c in "AB"]
+
+
 def observe(arm, events, reset=False):
     """Only the event stream crosses the feature boundary."""
-    if arm.endswith("_lif"):
+    if not events.endswith("Q"):
+        raise ValueError("expected a terminal query")
+    if arm in ("feedforward_lif", "recurrent_lif"):
         return lif(events, arm == "recurrent_lif", reset)
-    if arm == "history_linear":
-        cues = "" if reset else "".join(e for e in events if e in "AB")
-        features = [
-            int(cues[position : position + 1] == c) for position in (0, 1) for c in "AB"
-        ]
-    elif arm == "last_input":
-        features = [int(events[-1] == c) for c in "AB.Q"]
-    elif arm == "chance":
-        features = [0] * 4
-    else:
-        raise ValueError(arm)
-    return features, 0, 0
+    if arm in ("history_linear", "last_cue"):
+        return cue_features(arm, "" if reset else events), 0, 0
+    if arm == "last_input":
+        return [int(events[-1] == c) for c in "AB.Q"], 0, 0
+    if arm == "chance":
+        return [0] * 4, 0, 0
+    raise ValueError(arm)
 
 
 def fit(arm, train):
@@ -87,16 +104,19 @@ def fit(arm, train):
     return weights
 
 
+def variants(episode, control):
+    """Break order/target association, keeping the original label and final cue."""
+    yield episode.events
+    if control == "shuffle":
+        end = episode.gap + 2
+        yield episode.events[:end][::-1] + episode.events[end:]
+
+
 def score(arm, weights, test, control):
     confusion = [0] * 4
     spikes = opportunities = 0
     for episode in test:
-        events = episode.events
-        # Enumerate both permutations per original target, including identity.
-        variants = [events]
-        if control == "shuffle":
-            variants.append(events.translate(str.maketrans("AB", "BA")))
-        for stream in variants:
+        for stream in variants(episode, control):
             features, fired, slots = observe(arm, stream, control == "reset")
             prediction = int(
                 sum(w * x for w, x in zip(weights, features, strict=True)) > 0
@@ -104,7 +124,10 @@ def score(arm, weights, test, control):
             confusion[2 * episode.target + prediction] += 1
             spikes += fired
             opportunities += slots
-    accuracy = (confusion[0] + confusion[3]) / sum(confusion)
+    total = sum(confusion)
+    if not total:
+        raise ValueError("no episodes scored")
+    accuracy = (confusion[0] + confusion[3]) / total
     return (
         accuracy,
         *confusion,
@@ -117,7 +140,7 @@ def report(writer):
         (
             "seed",
             "delay",
-            "distractors",
+            "condition",
             "arm",
             "control",
             "accuracy",
@@ -128,19 +151,21 @@ def report(writer):
             "spikes_per_cell_tick",
         )
     )
-    for seed in SEEDS:
+    for seed in NOISE:
         train = list(episodes(seed, SPLITS["train"]))
         test = list(episodes(seed, SPLITS["test"]))
         for arm in ARMS:
             weights = fit(arm, train)
-            for delay, count in product(DELAYS, (0, 1)):
-                group = [e for e in test if (e.delay, e.distractors) == (delay, count)]
+            for condition, delay in CONDITIONS:
+                group = [
+                    e for e in test if (e.delay, e.condition) == (delay, condition)
+                ]
                 for control in ("intact", "shuffle", "reset"):
                     writer.writerow(
                         (
                             seed,
                             delay,
-                            count,
+                            condition,
                             arm,
                             control,
                             *score(arm, weights, group, control),
@@ -148,22 +173,22 @@ def report(writer):
                     )
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--fixture", action="store_true", help="print episodes instead of scores"
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     writer = csv.writer(sys.stdout, lineterminator="\n")
     if args.fixture:
         writer.writerow(
-            ("seed", "split", "gap", "delay", "distractors", "events", "target")
+            ("seed", "split", "gap", "delay", "condition", "events", "target")
         )
-        for seed in SEEDS:
+        for seed in NOISE:
             for split, gaps in SPLITS.items():
                 for e in episodes(seed, gaps):
                     writer.writerow(
-                        (seed, split, e.gap, e.delay, e.distractors, e.events, e.target)
+                        (seed, split, e.gap, e.delay, e.condition, e.events, e.target)
                     )
     else:
         report(writer)
