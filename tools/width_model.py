@@ -92,7 +92,7 @@ def generate(width, seed):
     weights = []
     for stream, count in enumerate((3 * width // 4, width // 4)):
         # Seeded for reproducible simulation only.
-        rng = random.Random(2 * seed + stream)
+        rng = random.Random(2 * seed + stream)  # nosec B311
         for _ in range(count):
             weights.append(tuple(f32(1.4 * rng.random() - 0.6) for _ in range(N_LIVE)))
     return Population(seed, tuple(weights))

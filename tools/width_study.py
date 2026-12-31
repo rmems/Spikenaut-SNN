@@ -37,7 +37,7 @@ def synthetic(episodes):
     records = []
     for episode in episodes:
         # Fixed simulation stream for paired comparisons. No secrets involved.
-        rng = random.Random(115000 + episode)
+        rng = random.Random(115000 + episode)  # nosec B311
         heat = rng.uniform(0.2, 0.8)
         for tick in range(TICKS):
             if tick % 4 == 0:
