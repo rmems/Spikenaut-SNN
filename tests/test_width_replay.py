@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,6 +19,10 @@ from tools.replay_frozen import main
 
 
 class PopulationTests(unittest.TestCase):
+    def test_readout_keeps_small_terms_after_cancellation(self):
+        head = [[0.25, 1e100, 1e16, 1.0, -1e16, -1e100]]
+        self.assertEqual(wm.predict(head, [True] * 5), [1.25])
+
     def test_generation_and_width(self):
         a = wm.generate(64, 11)
         self.assertEqual(a, wm.generate(64, 11))
@@ -197,18 +202,33 @@ class WidthReplayTests(unittest.TestCase):
 
     def test_empty_destination_arrives_at_rename(self):
         out = self.root / "late"
-        rename = width_replay._rename_new
         before = None
 
-        def race(bundle, dest):
-            nonlocal before
-            self.assertEqual((bundle / "trace.jsonl").read_bytes(), b"ready")
-            dest.mkdir()
-            before = dest.stat()
-            rename(bundle, dest)
+        def intercept(rename):
+            def race(*args, **kwargs):
+                nonlocal before
+                if hasattr(race, "argtypes"):
+                    # Forward the ABI declared by the production ctypes binding.
+                    rename.argtypes, rename.restype = race.argtypes, race.restype
+                if before is None:
+                    out.mkdir()
+                    before = out.stat()
+                return rename(*args, **kwargs)
+            return race
 
-        with patch.object(width_replay, "_rename_new", race), self.assertRaises(FileExistsError):
-            width_replay.publish(out, {"trace.jsonl": b"ready"})
+        with contextlib.ExitStack() as stack:
+            # Hook the actual rename boundary, after any Python preflight.
+            # Also race an accidental fallback to a clobbering POSIX rename.
+            stack.enter_context(patch.object(os, "rename", intercept(os.rename)))
+            if os.name == "posix":
+                import ctypes
+                libc = ctypes.CDLL(None, use_errno=True)
+                name = "renamex_np" if sys.platform == "darwin" else "renameat2"
+                stack.enter_context(patch.object(ctypes, "CDLL", return_value=libc))
+                stack.enter_context(patch.object(libc, name, intercept(getattr(libc, name))))
+            with self.assertRaises(FileExistsError):
+                width_replay.publish(out, {"trace.jsonl": b"ready"})
+        self.assertIsNotNone(before)
         self.assertTrue(os.path.samestat(before, out.stat()))
         self.assertEqual(list(out.iterdir()), [])
         self.assertEqual(list(self.root.iterdir()), [out])
@@ -307,6 +327,11 @@ class WidthReplayTests(unittest.TestCase):
     def test_sweep(self):
         out = self.cli("study", "research", "--sweep")
         report = json.loads((out/"comparison.json").read_bytes())
+        # All 20 checkpoints, session errors and controls from the original
+        # CPython 3.15 study. Only Git provenance varies between checkouts.
+        report.pop("source")
+        self.assertEqual(hashlib.sha256(study.canonical(report)).hexdigest(),
+                         "8fc26d7cd9c1b5879461dc060a254d2f96e578d281bd593d49792abaafbdf4dd")
         self.assertTrue(set(report["train_sessions"]).isdisjoint(report["test_sessions"]))
         self.assertEqual(len(report["train_sessions"]), 24)
         self.assertEqual(len(report["test_sessions"]), 8)

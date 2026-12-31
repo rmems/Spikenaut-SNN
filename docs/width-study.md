@@ -38,6 +38,10 @@ validation search, winner selection, website profiles or hardware estimates.
 ## Reproduce the experiment
 
 Use CPython 3.15 and the standard library from the repository root.
+The research readouts sum products with `math.fsum` and add the intercept
+last. This avoids the change to floating-point `sum` in CPython 3.12.
+The width tests pin the original seed-11 model and trace bytes and the
+complete sweep after excluding checkout-specific Git provenance.
 The existing replay command requires the explicit `research` subcommand
 for this path. Use new output directories outside `dataset/`.
 Replay and sweep stage complete bundles beside their destination. Publication

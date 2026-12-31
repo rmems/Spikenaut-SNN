@@ -400,7 +400,8 @@ tolerance is deferred to [#20](https://github.com/rmems/Spikenaut-SNN/issues/20)
 ### Optional 64-neuron CPU replay (RM-2950)
 
 Run the generated hidden population on the bundled synthetic telemetry or
-supply a v3 file with `--jsonl`. Choose a fresh output directory.
+supply a v3 file with `--jsonl`. Use CPython 3.15 to match the published
+study and choose a fresh output directory.
 
 ```bash
 python3 -m tools.replay_frozen research --width 64 --out-dir replay_out/width64

@@ -131,4 +131,6 @@ def fit_head(features, targets):
 
 
 def predict(head, x):
-    return [row[0] + sum(a*b for a, b in zip(row[1:], x, strict=True)) for row in head]
+    # Float sum changed in CPython 3.12. Keep the intercept outside the dot
+    # product to preserve the original v1 trace and held-out scores.
+    return [row[0] + math.fsum(a*b for a, b in zip(row[1:], x, strict=True)) for row in head]
