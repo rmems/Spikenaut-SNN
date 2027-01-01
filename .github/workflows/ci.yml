@@ -232,6 +232,14 @@ jobs:
           python3 tools/replay_frozen.py --bank-manifest dataset/merged_v2_rec_v1/model_bank.json
           python3 -m unittest tests.test_recurrence tests.test_recurrence_variant -v
 
+      - name: Replay the paired sequence recall fixture and scores
+        run: |
+          python -m tools.sequence_recall --fixture > "$RUNNER_TEMP/recall-fixture.csv"
+          python -m tools.sequence_recall > "$RUNNER_TEMP/recall-results.csv"
+          cmp docs/sequence_recall/fixture.csv "$RUNNER_TEMP/recall-fixture.csv"
+          cmp docs/sequence_recall/results.csv "$RUNNER_TEMP/recall-results.csv"
+          python -m unittest tests.test_sequence_recall -v
+
       - name: Preflight the M1 session cohort (method fixture)
         run: |
           python3 tools/m1_cohort.py > "$RUNNER_TEMP/m1-cohort-script.json"
